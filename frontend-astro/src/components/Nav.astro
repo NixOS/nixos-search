@@ -1,0 +1,21 @@
+---
+import Logo from "@nixos/branding/artifacts/internal/nixos-logo-default-gradient-black-regular-horizontal-none.svg";
+import Settings from "~icons/mdi/cog-outline";
+import SettingsToggle from "./Settings.svelte";
+---
+
+<nav class="flex h-14 rounded-b-lg pt-2">
+	<div class="flex items-center w-full">
+		<Logo class="h-10 pl-2" />
+		<ul class="flex items-center ml-auto space-x-4">
+			<SettingsToggle client:load>
+				<Settings class="text-white hover:text-primary-white-95"/>
+			</SettingsToggle>
+			<li class="flex items-center h-8 px-3 rounded-xl bg-secondary-afghani-blue-55 hover:bg-secondary-afghani-blue-45 transition-colors">
+				<a class="text-white hover:text-primary-white-95 text-sm font-medium" href="https://nixos.org">
+					Go Back to NixOS.org
+				</a>
+			</li>
+		</ul>
+	</div>
+</nav>

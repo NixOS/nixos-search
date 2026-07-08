@@ -1,0 +1,22 @@
+[
+	{
+		"slug": "home-manager-options",
+		"indicie_set": "unstable",
+		"type": "options",
+		"flake_ref": {
+			"owner": "nix-community",
+			"repo": "home-manager",
+			"type": "github"
+		}
+	},
+	{
+		"indicie_set": "unstable",
+		"slug": "darwin-options",
+		"type": "options",
+		"flake_ref": {
+			"owner": "nix-darwin",
+			"repo": "nix-darwin",
+			"type": "github"
+		}
+	}
+]

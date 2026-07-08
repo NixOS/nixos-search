@@ -1,0 +1,4 @@
+@import "tailwindcss";
+@import "@nixos/branding/colors/tailwind.css"; /* Requires https://github.com/NixOS/branding/pull/75 */
+
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));

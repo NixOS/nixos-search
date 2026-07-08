@@ -1,0 +1,17 @@
+---
+import Layout from "./Layout.astro";
+import "../styling.css";
+
+interface Props {
+	title: string,
+}
+
+const props = Astro.props;
+
+---
+
+
+<Layout>
+	<h1>{props.title}</h1>
+	<slot/>
+</Layout>

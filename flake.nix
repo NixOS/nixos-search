@@ -18,6 +18,13 @@
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    # Required to fetch the tailwind.css file.
+    # TODO: once a new version of the npm package with this published, remove this
+    branding = {
+      url = "github:DigitalBrewStudios/nixos-branding/tailwind-v4";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -27,6 +34,7 @@
       flake-utils,
       nixos-infra,
       treefmt-nix,
+      branding,
     }:
     flake-utils.lib.eachDefaultSystem (
       system:
@@ -73,6 +81,17 @@
 
         treefmt = treefmtEval.config.build.wrapper;
 
+        #TODO: remove the direct callPackage once @nixos/branding updates for nixpkgs
+        # (`nodePackages` was removed in favor of top-level packages).
+        branding-tailwind =
+          pkgs.callPackage
+            "${branding}/package-sets/top-level/nixos-branding/nixos-color-palette-tailwind/package.nix"
+            {
+              nodePackages = {
+                prettier = pkgs.prettier;
+              };
+            };
+
         mkDevShell =
           {
             inputsFrom ? [ ],
@@ -93,6 +112,10 @@
         packages = {
           default = packages.flake-info;
           flake-info = import ./flake-info { inherit pkgs; };
+          frontend-astro = pkgs.callPackage ./frontend-astro {
+            inherit nixosChannels version;
+            tailwind-css = branding-tailwind;
+          };
           frontend = pkgs.callPackage ./frontend {
             inherit nixosChannels version;
           };
@@ -106,6 +129,7 @@
             inputsFrom = [
               packages.flake-info
               packages.frontend
+              packages.frontend-astro
             ];
             extraPackages = with pkgs; [
               opensearch-cli
@@ -116,6 +140,8 @@
               export RUST_SRC_PATH="${pkgs.rustPlatform.rustLibSrc}";
               export LINK_MANPAGES_PANDOC_FILTER="${packages.flake-info.LINK_MANPAGES_PANDOC_FILTER}";
               export PATH=$PWD/frontend/node_modules/.bin:$PATH
+              mkdir -p frontend-astro/node_modules/@nixos/branding/colors
+              ln -sfn ${branding-tailwind}/tailwind.css frontend-astro/node_modules/@nixos/branding/colors/tailwind.css
             '';
           };
 
@@ -143,6 +169,21 @@
               echo "==========================================================="
               echo "= To develop the frontend run: cd frontend && npm run dev ="
               echo "==========================================================="
+            '';
+          };
+
+          frontend-astro = mkDevShell {
+            inputsFrom = [ packages.frontend-astro ];
+            extraPackages = with pkgs; [
+              rustfmt
+              yarn
+            ];
+            extraShellHook = ''
+              echo "========================================================"
+              echo "= To develop the frontend run: cd frontend-astro && npm install && npm run dev ="
+              echo "========================================================"
+              mkdir -p frontend-astro/node_modules/@nixos/branding/colors
+              ln -sfn ${branding-tailwind}/tailwind.css frontend-astro/node_modules/@nixos/branding/colors/tailwind.css
             '';
           };
         };

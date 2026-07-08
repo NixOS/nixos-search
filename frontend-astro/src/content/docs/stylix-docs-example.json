@@ -1,0 +1,9 @@
+{
+	"desc": "Tips and Tricks",
+	"link": "https://nix-community.github.io/stylix/tricks.html",
+	"flake_ref": {
+		"owner": "nix-community",
+		"repo": "stylix",
+		"type": "github"
+	}
+}

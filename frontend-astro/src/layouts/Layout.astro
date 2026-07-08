@@ -1,0 +1,34 @@
+---
+import { SEO } from "astro-seo";
+import Nav from "../components/Nav.astro";
+import "../styling.css";
+---
+
+
+<html lang="en">
+	<head>
+		<SEO title = "NixOS Search" charset="utf-8"/>
+		<!-- Applies the persisted theme before first paint. Keep in sync with src/settings.svelte.ts STORAGE_KEY. -->
+		<script is:inline>
+			(() => {
+				let appearance = "system";
+				try {
+					appearance = window.localStorage.getItem("nixos-search:appearance") ?? "system";
+				} catch {}
+				const dark = appearance === "dark" || (appearance === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+				document.documentElement.dataset.theme = dark ? "dark" : "light";
+			})();
+		</script>
+	</head>
+	<body class="bg-primary-white-95 dark:bg-primary-black-25">
+		<!-- TODO: remove once stable -->
+		<div class="w-full flex justify-center items-center">
+			<div class="flex w-full h-6 justify-center items-center font-bold text-white bg-accent-norwegian-pink-55 py-2">
+				<p>🚧 Prototype/Demo. Expect breaking changes. Contribute on <a class="underline" href="https://github.com/NixOS/nixos-search/">Github</a> </p>
+			</div>
+		</div>
+
+		<Nav/>
+		<slot/>
+	</body>
+</html>

@@ -1,4 +1,6 @@
 *.log
+.astro
+.netlify
 .DS_Store
 .cache
 .idea

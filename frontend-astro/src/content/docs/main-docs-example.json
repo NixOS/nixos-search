@@ -1,0 +1,10 @@
+{
+	"desc": "buildRustPackage: Compiling Rust applications with Cargo",
+	"link": "https://nixos.org/manual/nixpkgs/unstable/#compiling-rust-applications-with-cargo",
+	"flake_ref": {
+		"owner": "nixos",
+		"ref": "nixpkgs-unstable",
+		"repo": "nixpkgs",
+		"type": "github"
+	}
+}

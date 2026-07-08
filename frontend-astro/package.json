@@ -1,0 +1,36 @@
+{
+	"name": "frontend-astro",
+	"type": "module",
+	"version": "0.0.1",
+	"engines": {
+		"node": ">=22.12.0"
+	},
+	"scripts": {
+		"dev": "astro dev",
+		"build": "astro build",
+		"check": "astro check",
+		"preview": "astro preview",
+		"astro": "astro"
+	},
+	"dependencies": {
+		"@astrojs/compiler-rs": "^0.3.1",
+		"@astrojs/netlify": "^8.2.10",
+		"@astrojs/sitemap": "^3.7.3",
+		"@astrojs/svelte": "^9.1.2",
+		"@elastic/search-application-client": "^8.9.0-2",
+		"@tailwindcss/vite": "^4.3.2",
+		"astro": "^7.0.7",
+		"astro-icon": "^1.1.5",
+		"astro-seo": "^1.1.0",
+		"svelte": "^5.57.3",
+		"tailwindcss": "^4.3.2",
+		"typescript": "^6.0.3",
+		"unplugin-icons": "^23.0.1"
+	},
+	"devDependencies": {
+		"@iconify-json/mdi": "^1.2.3",
+		"@nixos/branding": "^0.1.0",
+		"@tailwindcss/typography": "^0.5.20",
+		"vitest": "^4.1.10"
+	}
+}

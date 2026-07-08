@@ -1,0 +1,40 @@
+---
+export const prerender = false;
+
+import Layout from "../../layouts/Layout.astro";
+import { actions } from "astro:actions";
+import type { FunctionSource, OptionSource, PackageSource } from "../../search/types";
+
+const slug = Astro.params.slug ?? "";
+const channel = Astro.url.searchParams.get("channel");
+const { data: result } = await Astro.callAction(actions.getItem, channel ? { name: slug, type: "package", channel } : { name: slug, type: "package" });
+const item: { pkg?: PackageSource; opt?: OptionSource; fn?: FunctionSource } | undefined = (result as { item?: { pkg?: PackageSource; opt?: OptionSource; fn?: FunctionSource } } | undefined)?.item;
+const pkg = item?.pkg;
+const flakeOwner = pkg?.flake_resolved?.owner;
+const flakeRepo = pkg?.flake_resolved?.repo;
+const firstHomepage = pkg?.homepage[0];
+const title: string = pkg?.attr_name ?? slug;
+const description: string = pkg?.description ?? pkg?.longDescription ?? "";
+---
+
+<Layout>
+	<div class="flex flex-col w-full mx-[5%] pt-6 gap-4 text-primary-black-25 dark:text-primary-white-95">
+		{pkg ? (
+			<div class="flex flex-col gap-4">
+				<h1 class="text-2xl font-semibold">{pkg.pname} <span class="text-base text-primary-black-45 dark:text-primary-white-45">v{pkg.pversion}</span></h1>
+				<p class="max-w-3xl">{description}</p>
+				<dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm max-w-3xl">
+					<dt>Nixpkgs attr</dt><dd><code>{pkg.attr_name}</code></dd>
+					<dt>Programs</dt><dd>{pkg.programs.join(", ")}</dd>
+					{firstHomepage && (<div><dt>Homepage</dt><dd><a class="underline" href={firstHomepage} target="_blank" rel="noreferrer">{firstHomepage}</a></dd></div>)}
+					{flakeOwner && (<div><dt>Flake ref</dt><dd><code>{`github:${flakeOwner}/${flakeRepo}#${pkg.attr_name}`}</code></dd></div>)}
+				</dl>
+			</div>
+		) : (
+			<div class="flex flex-col gap-4">
+				<h1 class="text-2xl font-semibold">{title}</h1>
+				<p class="max-w-3xl">Package not found on this channel. <a class="underline" href={`/?query=${slug}`}>Search for it</a> instead.</p>
+			</div>
+		)}
+	</div>
+</Layout>

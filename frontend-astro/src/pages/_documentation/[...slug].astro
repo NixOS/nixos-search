@@ -1,0 +1,21 @@
+---
+export const prerender = true;
+
+import Layout from "../../layouts/Documentation.astro";
+import { getCollection, render } from "astro:content";
+
+export async function getStaticPaths() {
+	const docs = await getCollection("docs");
+	return docs.map((doc) => ({
+		params: { slug: doc.id },
+		props: { doc },
+	}));
+}
+
+const { doc } = Astro.props;
+const { Content } = await render(doc);
+---
+
+<Layout title={doc.data.desc}>
+	<Content/>
+</Layout>
