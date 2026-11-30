@@ -328,6 +328,11 @@ repo = "haskell.nix"
 
 [[sources]]
 type = "github"
+owner = "it-zone"
+repo = "flake-gomodel"
+
+[[sources]]
+type = "github"
 owner = "jj-vcs"
 repo = "jj"
 
