@@ -222,6 +222,22 @@ type NixOSChannelStatus
     | Deprecated
 
 
+channelBadge : NixOSChannelStatus -> List (Html msg)
+channelBadge status =
+    case status of
+        Rolling ->
+            []
+
+        Beta ->
+            [ text "(beta)" ]
+
+        Stable ->
+            []
+
+        Deprecated ->
+            [ text "(deprecated)" ]
+
+
 decodeNixOSChannels : Json.Decode.Decoder NixOSChannels
 decodeNixOSChannels =
     Json.Decode.map2 NixOSChannels
@@ -1292,15 +1308,16 @@ viewChannelRadio toMsg selectedChannel channel =
             , ( "active", channel.id == selectedChannel )
             ]
         ]
-        [ text channel.id
-        , input
-            [ type_ "radio"
-            , name "channel"
-            , checked (channel.id == selectedChannel)
-            , onClick (toMsg channel.id)
-            ]
-            []
-        ]
+        (List.intersperse (text " ") (text channel.id :: channelBadge channel.status)
+            ++ [ input
+                    [ type_ "radio"
+                    , name "channel"
+                    , checked (channel.id == selectedChannel)
+                    , onClick (toMsg channel.id)
+                    ]
+                    []
+               ]
+        )
 
 
 viewResults :
