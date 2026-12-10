@@ -253,6 +253,11 @@ repo = "flake-compat"
 
 [[sources]]
 type = "github"
+owner = "Efon845939"
+repo = "the-island-of-linux"
+
+[[sources]]
+type = "github"
 owner = "erencanucarr"
 repo = "arctis-chatmix.nix"
 
