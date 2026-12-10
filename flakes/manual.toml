@@ -353,6 +353,31 @@ repo = "nix-security"
 
 [[sources]]
 type = "github"
+owner = "jzbz"
+repo = "azzurro"
+
+[[sources]]
+type = "github"
+owner = "jzbz"
+repo = "brb"
+
+[[sources]]
+type = "github"
+owner = "jzbz"
+repo = "gflex"
+
+[[sources]]
+type = "github"
+owner = "jzbz"
+repo = "patina"
+
+[[sources]]
+type = "github"
+owner = "jzbz"
+repo = "rpgp"
+
+[[sources]]
+type = "github"
 owner = "kamysh"
 repo = "kryzhen"
 
