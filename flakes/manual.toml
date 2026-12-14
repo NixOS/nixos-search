@@ -278,6 +278,11 @@ repo = "eza"
 
 [[sources]]
 type = "github"
+owner = "Forrest-O"
+repo = "ardia-flake"
+
+[[sources]]
+type = "github"
 owner = "fzakaria"
 repo = "nixpkgs-multiverse"
 
