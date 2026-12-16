@@ -328,6 +328,11 @@ repo = "hyprland"
 
 [[sources]]
 type = "github"
+owner = "ilyasturki"
+repo = "universe"
+
+[[sources]]
+type = "github"
 owner = "Infinidoge"
 repo = "nix-minecraft"
 
