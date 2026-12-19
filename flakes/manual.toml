@@ -745,6 +745,11 @@ repo = "bazel-nix"
 
 [[sources]]
 type = "github"
+owner = "wavelens"
+repo = "gradient"
+
+[[sources]]
+type = "github"
 owner = "Wazzaps"
 repo = "fingerpaint"
 
