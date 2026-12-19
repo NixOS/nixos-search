@@ -746,6 +746,11 @@ repo = "bazel-nix"
 [[sources]]
 type = "github"
 owner = "wavelens"
+repo = "gobgp.nix"
+
+[[sources]]
+type = "github"
+owner = "wavelens"
 repo = "gradient"
 
 [[sources]]
