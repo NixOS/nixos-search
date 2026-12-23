@@ -623,13 +623,73 @@ def run_nix(command: list[str]) -> str:
     return done.stdout
 
 
+# Hydra's release jobs omit wrappers with meta.hydraPlatforms = [], even
+# when another build has already put the wrapper in the binary cache.
+WRAPPER_OUTPUTS = """
+{ nixpkgs, paths, system }:
+let
+  pkgs = import (builtins.toPath nixpkgs) {
+    inherit system;
+    config = { allowAliases = false; allowUnfree = true; };
+  };
+  inherit (pkgs) lib;
+  lookup = path:
+    let
+      pkg = lib.attrByPath path null pkgs;
+      outputs =
+        if pkg != null && (pkg.meta.hydraPlatforms or null) == []
+          && (pkg.meta.mainProgram or null) != null
+          && lib.meta.availableOn pkgs.stdenv.hostPlatform pkg
+        then map (output: (builtins.getAttr output pkg).outPath) pkg.outputs
+        else [];
+      result = builtins.tryEval (builtins.deepSeq outputs outputs);
+    in if result.success && result.value != [] then [{
+      name = lib.concatStringsSep "." (path ++ [system]);
+      value = result.value;
+    }] else [];
+in builtins.listToAttrs (lib.concatMap lookup (lib.importJSON (builtins.toPath paths)))
+"""
+
+
+def wrapper_outpaths(
+    nixpkgs: str, paths: list[list[str]], system: str, chunk_size: int
+) -> list[str]:
+    """Evaluate missing programs in bounded batches without building any output."""
+    lines: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        batch = pathlib.Path(tmp) / "paths.json"
+        for start in range(0, len(paths), chunk_size):
+            batch.write_text(json.dumps(paths[start : start + chunk_size]))
+            raw = run_nix(
+                [
+                    "nix-instantiate",
+                    "--eval",
+                    "--strict",
+                    "--json",
+                    "--expr",
+                    WRAPPER_OUTPUTS,
+                    "--argstr",
+                    "nixpkgs",
+                    str(pathlib.Path(nixpkgs).resolve()),
+                    "--argstr",
+                    "paths",
+                    str(batch),
+                    "--argstr",
+                    "system",
+                    system,
+                ]
+            )
+            for name, outputs in json.loads(raw).items():
+                lines.append(f"{name} {' '.join(outputs)}\n")
+    return lines
+
+
 def eval_outpaths(nixpkgs: str, systems: str, chunk_size: int) -> str:
     """`nix-env -qaP --no-name --out-path` output for all of `nixpkgs`, in chunks."""
     eval_dir = pathlib.Path(nixpkgs) / "ci/eval"
     # A Nix list, which, unlike a JSON one, has no commas.
-    systems_nix = (
-        "[ " + " ".join(json.dumps(s.strip()) for s in systems.split(",") if s.strip()) + " ]"
-    )
+    requested = [s.strip() for s in systems.split(",") if s.strip()]
+    systems_nix = "[ " + " ".join(map(json.dumps, requested)) + " ]"
     log("listing attribute paths via ci/eval/pre-eval.nix ...")
     pre_eval = run_nix(
         [
@@ -685,6 +745,14 @@ def eval_outpaths(nixpkgs: str, systems: str, chunk_size: int) -> str:
                     ]
                 )
             )
+    present = {line.split()[0] for chunk in outputs for line in chunk.splitlines() if line.strip()}
+    for system in requested:
+        missing = [
+            path for path in pre_eval_result["paths"] if ".".join([*path, system]) not in present
+        ]
+        extra = wrapper_outpaths(nixpkgs, missing, system, chunk_size)
+        log(f"found {len(extra)} additional programs for {system}")
+        outputs.extend(extra)
     return "".join(outputs)
 
 
@@ -699,7 +767,8 @@ def read_outpaths(
 
     Unless read from a dump at `path`, nixpkgs is evaluated the way its own CI
     does: `ci/eval/pre-eval.nix` lists the attribute paths, then
-    `ci/eval/chunk.nix` evaluates `chunk_size` of them per process.
+    `ci/eval/chunk.nix` evaluates `chunk_size` of them per process. A second pass
+    checks for programs excluded by an empty `meta.hydraPlatforms`.
     """
     if path is not None:
         text = pathlib.Path(path).read_text()
