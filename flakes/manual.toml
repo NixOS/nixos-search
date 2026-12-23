@@ -594,6 +594,11 @@ repo = "uv2nix"
 
 [[sources]]
 type = "github"
+owner = "qrcode-ai-com"
+repo = "nix-packages"
+
+[[sources]]
+type = "github"
 owner = "rat-nix"
 repo = "srsran.nix"
 
