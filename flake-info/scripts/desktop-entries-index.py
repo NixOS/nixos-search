@@ -203,7 +203,7 @@ LOCALIZED_KEY = re.compile(rf"^({'|'.join(LOCALIZED_FIELDS)})\[([^\]]+)\]$")
 # Parsed entries are cached under this name plus the icon settings, since those
 # change the images stored alongside them. Bump the number when the entry shape
 # changes, so an older run's cache cannot serve entries missing the new fields.
-ENTRY_CACHE = "entries-3"
+ENTRY_CACHE = "entries-4"
 
 # Mirrored screenshots are cached under this name plus the settings they were
 # rendered with. Bump the number when the record shape changes, as for entries.
@@ -904,15 +904,22 @@ class Scanner:
         listing = self.listing(path_hash)
         if listing is None:
             return []
-        matches = [
-            path
-            for path, node in walk_listing(listing.get("root", {}))
-            if node.get("type") == "regular"
-            and path.endswith(self.icon_extensions)
-            and any(path.startswith(f"{directory}/") for directory in ICON_DIRS)
-            and path.rsplit("/", 1)[-1].rsplit(".", 1)[0] == icon
-        ]
-        return sorted(matches, key=icon_rank)
+        matches: list[str] = []
+        filenames: list[str] = []
+        for path, node in walk_listing(listing.get("root", {})):
+            if (
+                node.get("type") != "regular"
+                or not path.endswith(self.icon_extensions)
+                or not any(path.startswith(f"{directory}/") for directory in ICON_DIRS)
+            ):
+                continue
+            name = path.rsplit("/", 1)[-1]
+            if name.rsplit(".", 1)[0] == icon:
+                matches.append(path)
+            elif name == icon:
+                filenames.append(path)
+        # Some launchers include the extension. Prefer the theme name if both exist.
+        return sorted(matches or filenames, key=icon_rank)
 
     def store_image(self, image: bytes, extension: str, directory: pathlib.Path) -> str:
         """Write one image under a name taken from its own contents, and name it.
