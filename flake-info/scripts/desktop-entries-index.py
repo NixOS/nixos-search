@@ -824,7 +824,10 @@ class Scanner:
             if body[:4] == b"\x28\xb5\x2f\xfd":
                 body = decompress(body, "zstd")
 
-        cached.write_bytes(body)
+        # Directory links can make concurrent discovery jobs request the same listing.
+        with tempfile.NamedTemporaryFile(dir=cached.parent, delete=False) as tmp:
+            tmp.write(body)
+        pathlib.Path(tmp.name).replace(cached)
         return json.loads(body)
 
     def indexed_files(self, store_path: str) -> list[str] | None:
@@ -834,14 +837,11 @@ class Scanner:
             return None
         found: list[str] = []
         for directory, suffix in SCANNED_DIRS.items():
-            node = listing.get("root", {})
-            for component in directory.split("/"):
-                if node.get("type") != "directory":
-                    node = {}
-                    break
-                node = node.get("entries", {}).get(component, {})
-            if node.get("type") != "directory":
+            result = self._lookup(f"{store_path}/{directory}", listing)
+            if result is None or result[2].get("type") != "directory":
                 continue
+            # Keep the wrapper-relative name for attribution and later resolution.
+            node = result[2]
             found += [
                 f"{directory}/{name}"
                 for name in sorted(node.get("entries", {}))
@@ -856,13 +856,21 @@ class Scanner:
         hooks -- expose `share/applications/*.desktop` as symlinks into the
         wrapped package's output, which the wrapper's own NAR does not contain.
         """
+        result = self._lookup(path)
+        if result is None or result[2].get("type") != "regular":
+            return None
+        return result[0], result[1]
+
+    def _lookup(self, path: str, listing: Listing | None = None) -> tuple[str, str, Node] | None:
+        """Resolve a file or directory, reusing the initial listing during discovery."""
         for _ in range(MAX_SYMLINK_DEPTH):
             if not path.startswith(self.store_dir):
                 return None
             head, _, tail = path[len(self.store_dir) :].partition("/")
             components = tail.split("/") if tail else []
 
-            listing = self.listing(head.split("-", 1)[0])
+            if listing is None:
+                listing = self.listing(head.split("-", 1)[0])
             if listing is None:
                 return None
 
@@ -878,12 +886,13 @@ class Scanner:
                 if node.get("type") == "symlink":
                     break
 
-            if node.get("type") == "regular" and index == len(components):
-                return (head.split("-", 1)[0], "/" + "/".join(components))
+            if index == len(components) and node.get("type") != "symlink":
+                return head.split("-", 1)[0], "/" + tail, node
             if node.get("type") != "symlink":
                 return None
 
             # Retry the path by symlink (whether absolute or relative)
+            listing = None
             target = node["target"]
             if not target.startswith("/"):
                 target = posixpath.join(posixpath.dirname(walked), target)
