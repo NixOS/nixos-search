@@ -38,11 +38,11 @@
     "nixos-infra": {
       "flake": false,
       "locked": {
-        "lastModified": 1797093846,
-        "narHash": "sha256-5MWNSDC9UQDHuKe4Gd0SB0gL+iYJHXSy59fley7nrQw=",
+        "lastModified": 1797871440,
+        "narHash": "sha256-9SvafUlq5lZxuXru+ZZHYzKvqyecUqsZUdXHtNJZ22U=",
         "owner": "NixOS",
         "repo": "infra",
-        "rev": "0a05bde7872e08ba12892034e67a1ab037e4e9b4",
+        "rev": "1eb3541aa124fb013d76ba1f7a5ed892c5d7d0ce",
         "type": "github"
       },
       "original": {
