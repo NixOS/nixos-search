@@ -204,7 +204,7 @@ LOCALIZED_KEY = re.compile(rf"^({'|'.join(LOCALIZED_FIELDS)})\[([^\]]+)\]$")
 # Parsed entries are cached under this name plus the icon settings, since those
 # change the images stored alongside them. Bump the number when the entry shape
 # changes, so an older run's cache cannot serve entries missing the new fields.
-ENTRY_CACHE = "entries-4"
+ENTRY_CACHE = "entries-5"
 
 # Mirrored screenshots are cached under this name plus the settings they were
 # rendered with. Bump the number when the record shape changes, as for entries.
@@ -521,14 +521,68 @@ def render_screenshot(
         return (target.read_bytes(), ".webp")
 
 
-def walk_listing(node: Node, prefix: str = "") -> Iterator[tuple[str, Node]]:
-    """Yield `(inner path, node)` for everything below a `.ls` tree node."""
-    if node.get("type") != "directory":
-        return
-    for name, child in node.get("entries", {}).items():
-        path = f"{prefix}/{name}" if prefix else name
-        yield path, child
-        yield from walk_listing(child, path)
+def walk_icons(root: Node, store_dir: str, path_hash: str) -> Iterator[tuple[str, str]]:
+    """Yield (visible icon path, regular NAR member) within this output only."""
+    # Aliases can fan out to the same tree. Revisit only for a different rank
+    # or a larger remaining link budget.
+    seen: dict[tuple[int, tuple[bool, bool, int]], int] = {}
+
+    # Keep physical parents for relative links, including '..' after another link.
+    def walk(
+        visible: str,
+        path: str,
+        parents: list[tuple[str, Node]],
+        depth: int,
+        ancestors: frozenset[int],
+    ) -> Iterator[tuple[str, str]]:
+        parts = path.split("/")[::-1]
+        while parts:
+            if parents[-1][1].get("type") != "directory":
+                return
+            name = parts.pop()
+            if name in ("", "."):
+                continue
+            if name == "..":
+                if len(parents) == 1:
+                    return
+                parents.pop()
+                continue
+            node = parents[-1][1].get("entries", {}).get(name)
+            if not node:
+                return
+            if node.get("type") == "symlink":
+                ancestors = ancestors.union(id(parent) for _, parent in parents)
+                depth += 1
+                target = node.get("target", "")
+                if not target or depth >= MAX_SYMLINK_DEPTH:
+                    return
+                if target.startswith("/"):
+                    if not target.startswith(store_dir):
+                        return
+                    if store_hash(target, store_dir) != path_hash:
+                        return
+                    target = target[len(store_dir) :].partition("/")[2]
+                    parents = [("", root)]
+                parts.extend(reversed(target.split("/")))
+            else:
+                parents.append((name, node))
+
+        node = parents[-1][1]
+        if node.get("type") == "regular":
+            yield visible, "/".join(name for name, _ in parents[1:])
+        elif node.get("type") == "directory" and id(node) not in ancestors:
+            key = id(node), icon_rank(visible + "/")
+            if seen.get(key, MAX_SYMLINK_DEPTH) <= depth:
+                return
+            seen[key] = depth
+            ancestors = ancestors | {id(node)}
+            for name in node.get("entries", {}):
+                if not name or name in (".", "..") or "/" in name:
+                    continue
+                yield from walk(f"{visible}/{name}", name, parents.copy(), depth, ancestors)
+
+    for directory in ICON_DIRS:
+        yield from walk(directory, directory, [("", root)], 0, frozenset({id(root)}))
 
 
 def icon_rank(path: str) -> tuple[bool, bool, int]:
@@ -975,30 +1029,43 @@ class Scanner:
         An entry's `Icon` is usually a bare theme name, meaningful only once
         resolved against a real tree; an absolute path is taken as given.
         """
+        return [path for path, _ in self._icon_candidates(path_hash, icon)]
+
+    def _icon_candidates(
+        self, path_hash: str, icon: str, *, reuse: bool = False
+    ) -> list[tuple[str, str]]:
         if icon.startswith("/"):
             if not icon.startswith(self.store_dir) or store_hash(icon, self.store_dir) != path_hash:
                 return []
-            return [icon[len(self.store_dir) :].partition("/")[2]]
+            inner = icon[len(self.store_dir) :].partition("/")[2]
+            return [(inner, inner)]
 
-        listing = self.listing(path_hash)
-        if listing is None:
-            return []
-        matches: list[str] = []
-        filenames: list[str] = []
-        for path, node in walk_listing(listing.get("root", {})):
-            if (
-                node.get("type") != "regular"
-                or not path.endswith(self.icon_extensions)
-                or not any(path.startswith(f"{directory}/") for directory in ICON_DIRS)
-            ):
-                continue
-            name = path.rsplit("/", 1)[-1]
-            if name.rsplit(".", 1)[0] == icon:
-                matches.append(path)
-            elif name == icon:
-                filenames.append(path)
+        # A worker reads several desktop entries from one NAR. Keep only its
+        # current output indexed, and rank aliases by their visible paths.
+        if reuse and getattr(self.local, "icon_hash", None) == path_hash:
+            by_name = self.local.icons
+        else:
+            listing = self.listing(path_hash)
+            if listing is None:
+                return []
+            by_name: dict[str, list[tuple[str, str]]] = {}
+            for path, member in walk_icons(listing.get("root", {}), self.store_dir, path_hash):
+                if path.endswith(self.icon_extensions):
+                    stem = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+                    by_name.setdefault(stem, []).append((path, member))
+            if reuse:
+                self.local.icons = by_name
+                self.local.icon_hash = path_hash
+
+        matches = by_name.get(icon, [])
         # Some launchers include the extension. Prefer the theme name if both exist.
-        return sorted(matches or filenames, key=icon_rank)
+        if not matches and "." in icon:
+            matches = [
+                pair
+                for pair in by_name.get(icon.rsplit(".", 1)[0], [])
+                if pair[0].rsplit("/", 1)[-1] == icon
+            ]
+        return sorted(matches, key=lambda pair: icon_rank(pair[0]))
 
     def store_image(self, image: bytes, extension: str, directory: pathlib.Path) -> str:
         """Write one image under a name taken from its own contents, and name it.
@@ -1032,8 +1099,8 @@ class Scanner:
         """
         if not icon or self.icon_dir is None:
             return None
-        for inner in self.icon_paths(path_hash, icon):
-            data = member(f"/{inner}")
+        for inner, resolved in self._icon_candidates(path_hash, icon, reuse=True):
+            data = member(f"/{resolved}")
             if data is None:
                 continue
             # A single-file NAR has no inner filename to supply the suffix.
