@@ -1023,11 +1023,7 @@ class Scanner:
     # -- phase B ----------------------------------------------------------
 
     def read_icon(
-        self,
-        path_hash: str,
-        icon: str | None,
-        member: Callable[[str], bytes | None],
-        paths: list[str] | None = None,
+        self, path_hash: str, icon: str | None, member: Callable[[str], bytes | None]
     ) -> str | None:
         """-> the name of the file written for an entry's icon, or None.
 
@@ -1036,9 +1032,7 @@ class Scanner:
         """
         if not icon or self.icon_dir is None:
             return None
-        if paths is None:
-            paths = self.icon_paths(path_hash, icon)
-        for inner in paths:
+        for inner in self.icon_paths(path_hash, icon):
             data = member(f"/{inner}")
             if data is None:
                 continue
@@ -1165,7 +1159,7 @@ class Scanner:
         key = hashlib.sha256(output.encode()).hexdigest()
         cached = self.entry_cache / f"icons-{key}.json"
         known = json.loads(cached.read_text()) if cached.exists() else {}
-        wanted: dict[str, list[str]] = {}
+        wanted: list[str] = []
         listing = None
         for icon in icons:
             if icon in known and (self.icon_dir / known[icon]).exists():
@@ -1178,16 +1172,16 @@ class Scanner:
                 for part in icon[len(output) :].split("/")[1:]:
                     node = node.get("entries", {}).get(part, {})
                 if node.get("type") == "regular":
-                    wanted[icon] = [icon[len(output) :].lstrip("/")]
-            elif paths := self.icon_paths(path_hash, icon):
-                wanted[icon] = paths
+                    wanted.append(icon)
+            elif self.icon_paths(path_hash, icon):
+                wanted.append(icon)
         if not wanted:
             return known
         with self.nar_members(path_hash, output) as member:
             if member is None:
                 return known
-            for icon, paths in wanted.items():
-                if name := self.read_icon(path_hash, icon, member, paths):
+            for icon in wanted:
+                if name := self.read_icon(path_hash, icon, member):
                     known[icon] = name
         cached.write_text(json.dumps(known))
         return known
