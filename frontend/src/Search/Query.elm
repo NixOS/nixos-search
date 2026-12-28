@@ -350,16 +350,33 @@ packagesRanking words =
               ]
             ]
 
-        -- The query read as a program path: `python.http.server`.
+        -- Some packages only declare their main program. Count an executable
+        -- once even when both fields list it. Keep explicit wildcards weaker.
         programPath : List Clause
         programPath =
-            keywordClauses
-                { kind = "wildcard"
-                , field = "package_programs"
-                , boost = Just 12.8
-                , caseInsensitive = True
-                }
-                (dotted words)
+            let
+                program field name =
+                    keywordClauses
+                        { kind = "wildcard"
+                        , field = field
+                        , boost = Nothing
+                        , caseInsensitive = True
+                        }
+                        [ name ]
+
+                match name =
+                    disMax
+                        { tieBreaker = Nothing
+                        , boost =
+                            if String.contains "*" name || String.contains "?" name then
+                                Just 12.8
+
+                            else
+                                Just 40.0
+                        , queries = program "package_programs" name ++ program "package_mainProgram" name
+                        }
+            in
+            List.map match (dotted words)
     in
     { must =
         [ disMax

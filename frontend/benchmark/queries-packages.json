@@ -1083,5 +1083,23 @@
         "category": "versioned",
         "exhaustive": true,
         "relevant": [["pkg:python314"], ["pkg:python314FreeThreading"]]
+    },
+    {
+        "id": "g279",
+        "q": "rg",
+        "category": "exact",
+        "relevant": [["pkg:ripgrep"]]
+    },
+    {
+        "id": "g280",
+        "q": "pi",
+        "category": "exact",
+        "relevant": [["pkg:pi-coding-agent"]]
+    },
+    {
+        "id": "g281",
+        "q": "code",
+        "category": "exact",
+        "relevant": [["pkg:code"], ["pkg:vscode"]]
     }
 ]
