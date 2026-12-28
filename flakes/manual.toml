@@ -574,6 +574,11 @@ repo = "kalker"
 
 [[sources]]
 type = "github"
+owner = "Perseus333"
+repo = "ivanti-secure-access"
+
+[[sources]]
+type = "github"
 owner = "PrismLauncher"
 repo = "PrismLauncher"
 
