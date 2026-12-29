@@ -770,6 +770,11 @@ repo = "fingerpaint"
 
 [[sources]]
 type = "github"
+owner = "wspyams"
+repo = "nixium"
+
+[[sources]]
+type = "github"
 owner = "Wyze3306"
 repo = "BedrockOnLinux"
 
