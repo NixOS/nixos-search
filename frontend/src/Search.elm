@@ -1048,6 +1048,9 @@ viewNoResults categoryName activeOptionSource query channel =
                 , text "."
                 ]
 
+            else if categoryName /= "options" then
+                []
+
             else if activeOptionSource == Route.HomeManagerOptionSource then
                 let
                     homeManagerIssues =
