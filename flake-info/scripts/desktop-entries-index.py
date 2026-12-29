@@ -83,7 +83,8 @@ import sys
 import tempfile
 import threading
 import urllib.parse
-from collections.abc import Callable, Hashable, Iterator, Sequence
+from collections.abc import Callable, Generator, Hashable, Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any, NotRequired, TypedDict, cast
 from xml.etree import ElementTree
 
@@ -1026,10 +1027,8 @@ class Scanner:
     ) -> str | None:
         """-> the name of the file written for an entry's icon, or None.
 
-        Only icons in the same NAR as the desktop file are read. That still
-        covers wrapper packages, which symlink the entry and its icon out of the
-        same wrapped output; an icon genuinely elsewhere would cost a second NAR
-        download, and is left to the consumer's theme fallback.
+        Search just this NAR. Package-specific fallbacks run after all desktop
+        entries have had a chance to supply their own icons.
         """
         if not icon or self.icon_dir is None:
             return None
@@ -1037,7 +1036,9 @@ class Scanner:
             data = member(f"/{inner}")
             if data is None:
                 continue
-            suffix = f".{inner.rsplit('.', 1)[-1]}".lower()
+            # A single-file NAR has no inner filename to supply the suffix.
+            filename = inner or icon
+            suffix = f".{filename.rsplit('.', 1)[-1]}".lower()
             rendered = render_icon(
                 data,
                 suffix,
@@ -1068,6 +1069,41 @@ class Scanner:
             return True
         return (self.icon_dir / icon_file).exists()
 
+    @contextmanager
+    def nar_members(
+        self, path_hash: str, expected: str | None = None
+    ) -> Generator[Callable[[str], bytes | None] | None]:
+        """Share one temporary NAR across all requested members."""
+        narinfo = self.get(f"{path_hash}.narinfo")
+        if narinfo is None:
+            yield None
+            return
+        fields = dict(line.partition(": ")[::2] for line in narinfo.text.splitlines())
+        if expected is not None and (fields.get("StorePath") != expected or not fields.get("URL")):
+            yield None
+            return
+
+        nar = self.get(fields["URL"])
+        if nar is None:
+            yield None
+            return
+
+        with tempfile.TemporaryDirectory() as workdir:
+            nar_path = pathlib.Path(workdir) / "package.nar"
+            nar_path.write_bytes(decompress(nar.content, fields.get("Compression", "xz")))
+
+            def member(inner: str) -> bytes | None:
+                if inner != "/" and any(
+                    part in ("", ".", "..") or "\x00" in part for part in inner.split("/")[1:]
+                ):
+                    return None
+                extracted = subprocess.run(
+                    [*NIX, "nar", "cat", str(nar_path), inner], capture_output=True
+                )
+                return extracted.stdout if extracted.returncode == 0 else None
+
+            yield member
+
     def fetch_entries(self, path_hash: str, inner_paths: list[str]) -> dict[str, Parsed]:
         """-> {inner path: what it says} for one NAR, icons written out."""
         cached = self.entry_cache / f"{path_hash}.json"
@@ -1078,25 +1114,9 @@ class Scanner:
                 inner: entry for inner in inner_paths if (entry := known.get(inner)) is not None
             }
 
-        narinfo = self.get(f"{path_hash}.narinfo")
-        if narinfo is None:
-            return {}
-        fields = dict(line.partition(": ")[::2] for line in narinfo.text.splitlines())
-
-        nar = self.get(fields["URL"])
-        if nar is None:
-            return {}
-
-        with tempfile.TemporaryDirectory() as workdir:
-            nar_path = pathlib.Path(workdir) / "package.nar"
-            nar_path.write_bytes(decompress(nar.content, fields.get("Compression", "xz")))
-
-            def member(inner: str) -> bytes | None:
-                extracted = subprocess.run(
-                    [*NIX, "nar", "cat", str(nar_path), inner], capture_output=True
-                )
-                return extracted.stdout if extracted.returncode == 0 else None
-
+        with self.nar_members(path_hash) as member:
+            if member is None:
+                return {}
             for inner in wanted:
                 data = member(inner)
                 text = data.decode("utf-8", "replace") if data else None
@@ -1112,6 +1132,59 @@ class Scanner:
 
         cached.write_text(json.dumps(known))
         return {inner: entry for inner in inner_paths if (entry := known.get(inner)) is not None}
+
+    def icon_source(self, output: str, desktop_hash: str, icon: str) -> str | None:
+        """A theme name belongs only to the output exposing this desktop file."""
+        if not icon.startswith("/"):
+            if "/" in icon or store_hash(output, self.store_dir) == desktop_hash:
+                return None
+            return output
+        if not icon.startswith(self.store_dir) or not icon.lower().endswith(self.icon_extensions):
+            return None
+        head, *parts = icon[len(self.store_dir) :].split("/")
+        if not re.fullmatch(r"[0-9abcdfghijklmnpqrsvwxyz]{32}-[A-Za-z0-9+._?=-]{1,211}", head):
+            return None
+        if any(part in ("", ".", "..") or "\x00" in part for part in parts):
+            return None
+        if head[33:] in (".", "..") or head[:32] == desktop_hash:
+            return None
+        return self.store_dir + head
+
+    def fetch_icons(self, output: str, icons: set[str]) -> dict[str, str]:
+        """Cache successful fallbacks by image source, independent of desktop entries."""
+        if self.icon_dir is None:
+            return {}
+        path_hash = store_hash(output, self.store_dir)
+        # Distinct names with the same hash must not share a cache writer.
+        key = hashlib.sha256(output.encode()).hexdigest()
+        cached = self.entry_cache / f"icons-{key}.json"
+        known = json.loads(cached.read_text()) if cached.exists() else {}
+        wanted: list[str] = []
+        listing = None
+        for icon in icons:
+            if icon in known and (self.icon_dir / known[icon]).exists():
+                continue
+            known.pop(icon, None)
+            if icon.startswith("/"):
+                if listing is None:
+                    listing = self.listing(path_hash) or {}
+                node = listing.get("root", {})
+                for part in icon[len(output) :].split("/")[1:]:
+                    node = node.get("entries", {}).get(part, {})
+                if node.get("type") == "regular":
+                    wanted.append(icon)
+            elif self.icon_paths(path_hash, icon):
+                wanted.append(icon)
+        if not wanted:
+            return known
+        with self.nar_members(path_hash, output) as member:
+            if member is None:
+                return known
+            for icon in wanted:
+                if name := self.read_icon(path_hash, icon, member):
+                    known[icon] = name
+        cached.write_text(json.dumps(known))
+        return known
 
     # -- phase C ----------------------------------------------------------
 
@@ -1375,11 +1448,13 @@ def main() -> None:
     )
 
     packages: dict[str, Package] = {}
+    fallbacks: dict[str, dict[str, list[str]]] = {}
     for attr, paths in outpaths.items():
         entries: list[dict[str, Any]] = []
         # Which file in `--icon-dir` serves each icon name, held per package
         # because its entries commonly share one icon.
         icons: dict[str, str] = {}
+        sources: dict[str, set[str]] = {}
         component_ids: list[str] = []
         screenshots: list[Screenshot] = []
         for path in paths:
@@ -1396,6 +1471,10 @@ def main() -> None:
                     icon = entry["icon"]
                     if icon_file is not None and icon is not None:
                         icons[icon] = icon_file
+                    elif scanner.icon_dir and icon:
+                        source = scanner.icon_source(path, location[0], icon)
+                        if source is not None:
+                            sources.setdefault(icon, set()).add(source)
                     # A copy, because several attributes can share one NAR entry.
                     copied = dict(entry)
                     copied.pop("iconFile", None)
@@ -1410,6 +1489,11 @@ def main() -> None:
                     # the same images twice.
                     if all(shot["url"] != kept["url"] for kept in screenshots):
                         screenshots.append(shot)
+        for icon, candidates in sources.items():
+            # One package icon cannot represent two different wrapper outputs.
+            if icon not in icons and len(candidates) == 1:
+                (source,) = candidates
+                fallbacks.setdefault(source, {}).setdefault(icon, []).append(attr)
         if args.screenshots_per_package:
             screenshots = screenshots[: args.screenshots_per_package]
         if entries or component_ids or screenshots:
@@ -1428,6 +1512,19 @@ def main() -> None:
             "componentIds": component_ids,
             "screenshots": screenshots,
         }
+
+    if fallbacks:
+        fetched = run_pool(
+            args.nar_jobs,
+            lambda source: scanner.fetch_icons(source, set(fallbacks[source])),
+            sorted(fallbacks),
+            "fetched icons",
+        )
+        for source, requests_by_icon in fallbacks.items():
+            for icon, attrs in requests_by_icon.items():
+                if name := fetched[source].get(icon):
+                    for attr in attrs:
+                        packages[attr]["icons"][icon] = name
 
     if args.screenshot_dir:
         urls = sorted(
