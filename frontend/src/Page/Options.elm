@@ -54,6 +54,7 @@ import Http exposing (Body)
 import Json.Decode
 import Json.Decode.Pipeline
 import List.Extra
+import Maintainers exposing (Maintainer, Team)
 import Material.Icons as Icons
 import Material.Icons.Types as IconsTypes
 import Ports
@@ -86,6 +87,11 @@ type alias ResultItemSource =
     , default : Maybe String
     , example : Maybe String
     , source : Maybe String
+
+    -- only for the entry of a module as a whole, such as `services.foo`
+    , maintainers : List Maintainer
+    , teams : List Team
+    , manualId : Maybe String
 
     -- ES document type ("option", "home-manager-option", "darwin-option")
     , docType : String
@@ -474,6 +480,44 @@ viewOptionDetails nixosChannels channel activeSource nameSegments source =
                         ]
                     )
                 |> Maybe.withDefault []
+
+        manualItems : List (Html Msg)
+        manualItems =
+            source.manualId
+                |> Maybe.map
+                    (\id ->
+                        [ dt [] [ text "Manual" ]
+                        , dd []
+                            [ a
+                                [ href ("https://docs.nixos.org/nixos/services/" ++ id)
+                                , target "_blank"
+                                ]
+                                [ text "docs.nixos.org" ]
+                            , text " (experimental, describes the unstable channel)"
+                            ]
+                        ]
+                    )
+                |> Maybe.withDefault []
+
+        maintainerItems : List (Html Msg)
+        maintainerItems =
+            if List.isEmpty source.maintainers then
+                []
+
+            else
+                [ dt [] [ text "Maintainers" ]
+                , dd [] [ ul [] (Maintainers.viewMaintainers CopyToClipboard source.maintainers) ]
+                ]
+
+        teamItems : List (Html Msg)
+        teamItems =
+            if List.isEmpty source.teams then
+                []
+
+            else
+                [ dt [] [ text "Teams" ]
+                , dd [] [ ul [] (Maintainers.viewTeams source.teams) ]
+                ]
     in
     dl [ class "option-details", Html.Attributes.map SearchMsg Search.trapClick ] <|
         [ dt [] [ text "Name" ]
@@ -484,6 +528,9 @@ viewOptionDetails nixosChannels channel activeSource nameSegments source =
             ++ defaultItems
             ++ exampleItems
             ++ viewUsageSnippet source
+            ++ manualItems
+            ++ maintainerItems
+            ++ teamItems
             ++ [ dt [] [ text "Declared in" ]
                , dd [] <| findSource nixosChannels channel source
                ]
@@ -500,7 +547,8 @@ asHighlightPreCode value =
         ]
 
 
-{-| Render a "Usage" section showing how to use this option.
+{-| Render a "Usage" section showing how to use this option. The entry of a
+module as a whole has no type, and no value to set.
 -}
 viewUsageSnippet : ResultItemSource -> List (Html Msg)
 viewUsageSnippet source =
@@ -541,8 +589,11 @@ viewUsageSnippet source =
             , dd [] [ Utils.copyable CopyToClipboard snippet (asHighlightPreCode snippet) ]
             ]
     in
-    case source.docType of
-        "option" ->
+    case ( source.docType, source.type_ ) of
+        ( "option", Nothing ) ->
+            []
+
+        ( "option", _ ) ->
             usage
                 ("# configuration.nix\n"
                     ++ "{\n"
@@ -550,7 +601,7 @@ viewUsageSnippet source =
                     ++ "}"
                 )
 
-        "home-manager-option" ->
+        ( "home-manager-option", _ ) ->
             usage
                 ("# home.nix\n"
                     ++ "{\n"
@@ -558,7 +609,7 @@ viewUsageSnippet source =
                     ++ "}"
                 )
 
-        "darwin-option" ->
+        ( "darwin-option", _ ) ->
             usage
                 ("# darwin-configuration.nix\n"
                     ++ "{\n"
@@ -864,6 +915,9 @@ decodeResultItemSource =
         |> Json.Decode.Pipeline.optional "option_default" (Json.Decode.map Just Json.Decode.string) Nothing
         |> Json.Decode.Pipeline.optional "option_example" (Json.Decode.map Just Json.Decode.string) Nothing
         |> Json.Decode.Pipeline.optional "option_source" (Json.Decode.map Just Json.Decode.string) Nothing
+        |> Json.Decode.Pipeline.optional "option_maintainers" (Json.Decode.list Maintainers.decodeMaintainer) []
+        |> Json.Decode.Pipeline.optional "option_teams" (Json.Decode.list Maintainers.decodeTeam) []
+        |> Json.Decode.Pipeline.optional "option_manual_id" (Json.Decode.map Just Json.Decode.string) Nothing
         |> Json.Decode.Pipeline.required "type" Json.Decode.string
         |> Json.Decode.Pipeline.optional "option_flake"
             (Json.Decode.map Just <| Json.Decode.list Json.Decode.string)

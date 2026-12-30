@@ -229,6 +229,30 @@ lazy_static! {
                 "option_default": {"type": "text"},
                 "option_example": {"type": "text"},
                 "option_source": {"type": "keyword"},
+                "option_maintainers": {
+                    "type": "nested",
+                    "properties": {
+                        "name": {"type": "text"},
+                        "email": {"type": "text"},
+                        "github": {"type": "text"},
+                    },
+                },
+                "option_teams": {
+                    "type": "nested",
+                    "properties": {
+                        "members": {
+                            "type": "nested",
+                            "properties": {
+                                "name": {"type": "text"},
+                                "email": {"type": "text"},
+                                "github": {"type": "text"},
+                            },
+                        },
+                        "githubTeams": {"type": "keyword"},
+                    },
+                },
+                // Rendered as a link to the manual, never queried.
+                "option_manual_id": {"type": "keyword", "index": false},
             }
         },
         "settings": {

@@ -857,6 +857,20 @@ fieldset.channel-radios {
                 // does the spacing.
                 margin: 0;
 
+                & > ul {
+                  margin: 0;
+                  padding: 0;
+                  list-style: none;
+                }
+
+                .maintainer-list-item {
+                  cursor: pointer;
+
+                  &:hover {
+                    background-color: var(--hovered-item-background);
+                  }
+                }
+
                 pre {
                   background: transparent;
                   color: var(--text-color);

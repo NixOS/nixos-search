@@ -126,16 +126,184 @@ let
 
   results = map runTestCase testCases;
 
+  flakeInfo = import ../flake_info.nix {
+    inherit flake-schemas;
+    nixpkgsFlake = pkgs;
+  };
+
   moduleOfPackageOption =
     name: text:
-    (import ../flake_info.nix {
-      inherit flake-schemas;
-      nixpkgsFlake = pkgs;
-    }).moduleOfPackageOption
-      {
-        inherit name;
-        default.text = text;
+    flakeInfo.moduleOfPackageOption {
+      inherit name;
+      default.text = text;
+    };
+
+  # Entries of a set of modules, from their options as `{ <file> = [ <name> ]; }`.
+  moduleEntries =
+    { files, meta }:
+    map (entry: removeAttrs entry [ "loc" ]) (
+      flakeInfo.moduleEntries { describePackage = attribute: "The ${attribute} package"; } {
+        config = { inherit meta; };
+        opts = lib.concatLists (
+          lib.mapAttrsToList (
+            file:
+            map (
+              name:
+              {
+                inherit name;
+                loc = lib.splitString "." name;
+                declarations = [ file ];
+              }
+              // lib.optionalAttrs (lib.hasSuffix ".package" name) { default.text = "pkgs.foo"; }
+            )
+          ) files
+        );
+      }
+    );
+
+  moduleEntryNames =
+    files:
+    map (entry: entry.name) (moduleEntries {
+      inherit files;
+      meta.maintainers = lib.mapAttrs (_: _: [ { name = "Jane"; } ]) files;
+    });
+
+  fooChapter = builtins.toFile "foo.md" "# Foo {#module-foo}\n\nFoo serves.\n\n## Usage {#module-foo-usage}\n\nText\n";
+
+  moduleEntryFailures = lib.runTests {
+    testDocumentedModule = {
+      expr = moduleEntries {
+        files."/m/foo.nix" = [
+          "services.foo.enable"
+          "services.foo.package"
+        ];
+        meta = {
+          doc = [
+            {
+              file = "/m/foo.nix";
+              value = fooChapter;
+            }
+          ];
+          maintainers."/m/foo.nix" = [
+            {
+              name = "Jane";
+              github = "jane";
+              githubId = 1;
+            }
+          ];
+          teams."/m/foo.nix" = [
+            {
+              shortName = "Foo";
+              github = "foo-team";
+              members = [ ];
+            }
+          ];
+        };
       };
+      expected = [
+        {
+          name = "services.foo";
+          declarations = [ "/m/foo.nix" ];
+          description = "Foo serves.";
+          manual_id = flakeInfo.chapterId fooChapter;
+          maintainers = [
+            {
+              name = "Jane";
+              github = "jane";
+            }
+          ];
+          teams = [
+            {
+              shortName = "Foo";
+              scope = null;
+              github = "foo-team";
+            }
+          ];
+        }
+      ];
+    };
+    testPackageDescription = {
+      expr = map (entry: entry.description) (moduleEntries {
+        files."/m/foo.nix" = [
+          "services.foo.enable"
+          "services.foo.package"
+        ];
+        meta.maintainers."/m/foo.nix" = [ ];
+      });
+      expected = [ "The foo package" ];
+    };
+    testNestedOptions = {
+      expr = moduleEntryNames {
+        "/m/foo.nix" = [
+          "services.foo.settings.port"
+          "services.foo.settings.host"
+          "services.foo.enable"
+        ];
+      };
+      expected = [ "services.foo" ];
+    };
+    testSharedParent = {
+      expr = moduleEntryNames {
+        "/m/a.nix" = [ "services.foo.a" ];
+        "/m/b.nix" = [ "services.foo.b" ];
+      };
+      expected = [ "services.foo" ];
+    };
+    testSpreadOptions = {
+      expr = moduleEntryNames {
+        "/m/foo/default.nix" = [
+          "environment.foo.excludePackages"
+          "services.foo.enable"
+          "services.bar.enable"
+        ];
+      };
+      expected = [ "services.foo" ];
+    };
+    testNoCommonParent = {
+      expr = moduleEntryNames {
+        "/m/foo.nix" = [
+          "services.a"
+          "programs.b"
+        ];
+      };
+      expected = [ ];
+    };
+    testExistingOption = {
+      expr = moduleEntryNames {
+        "/m/foo.nix" = [ "services.foo.<name>.enable" ];
+        "/m/bar.nix" = [
+          "services.bar"
+          "services.bar.enable"
+        ];
+      };
+      expected = [ "services.foo.<name>" ];
+    };
+    testNoInformation = {
+      expr = moduleEntries {
+        files."/m/foo.nix" = [ "services.foo.enable" ];
+        meta.maintainers."/m/foo.nix" = [ ];
+      };
+      expected = [ ];
+    };
+    testDocWithoutIntroduction = {
+      expr = flakeInfo.moduleIntro "# Foo {#foo}\n\n## Usage {#foo-usage}\n\nText\n";
+      expected = "";
+    };
+    testChapterId = {
+      expr = map flakeInfo.chapterId [
+        /m/web-apps/discourse.md
+        /m/misc/gitlab/default.md
+      ];
+      expected = [
+        "discourse"
+        "gitlab"
+      ];
+    };
+    testDocLinks = {
+      expr = flakeInfo.moduleIntro "# Foo {#foo}\n\n[](#opt-services.foo.enable), [](#bar) and [baz](#baz)\n";
+      expected = "[](#opt-services.foo.enable), [the manual](https://nixos.org/manual/nixos/unstable/#bar) and [baz](https://nixos.org/manual/nixos/unstable/#baz)";
+    };
+  };
 
   moduleLinkFailures = lib.runTests {
     testPackage = {
@@ -248,6 +416,9 @@ in
 assert lib.assertMsg (
   moduleLinkFailures == [ ]
 ) "moduleOfPackageOption tests failed: ${builtins.toJSON moduleLinkFailures}";
+assert lib.assertMsg (
+  moduleEntryFailures == [ ]
+) "moduleEntries tests failed: ${builtins.toJSON moduleEntryFailures}";
 if allPassed then
   pkgs.runCommand "flake-info-tests-passed"
     {

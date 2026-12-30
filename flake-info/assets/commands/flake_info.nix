@@ -192,37 +192,46 @@ let
       specialArgs ? { },
       class ? null,
       extraAttrs ? { },
+      # Gives more entries from the `config` and the visible options.
+      extraEntries ? { config, opts }: [ ],
     }:
     let
-      declarations =
-        (evalModules (
-          {
-            modules = modules ++ [
-              (
-                { lib, ... }:
-                {
-                  _module.check = lib.mkForce false;
-                }
-              )
-            ];
-            specialArgs = {
-              pkgs = nixpkgs;
-            }
-            // specialArgs;
+      evaluated = evalModules (
+        {
+          modules = modules ++ [
+            (
+              { lib, ... }:
+              {
+                _module.check = lib.mkForce false;
+              }
+            )
+          ];
+          specialArgs = {
+            pkgs = nixpkgs;
           }
-          // lib.optionalAttrs (class != null) { inherit class; }
-        )).options;
+          // specialArgs;
+        }
+        // lib.optionalAttrs (class != null) { inherit class; }
+      );
 
-      opts = lib.optionAttrSetToDocList declarations;
+      opts = filterOptions (lib.optionAttrSetToDocList evaluated.options);
     in
-    map (cleanUpOption extraAttrs) (filterOptions opts);
+    map (cleanUpOption extraAttrs) (
+      opts
+      ++ extraEntries {
+        inherit (evaluated) config;
+        inherit opts;
+      }
+    );
 
   readNixOSOptions =
     {
       module,
       modulePath ? null,
+      extraEntries ? { config, opts }: [ ],
     }:
     evalOptionsWith {
+      inherit extraEntries;
       modules = if lib.isList module then module else [ module ];
       specialArgs = {
         # !!! NixOS-specific. Unfortunately, NixOS modules can rely on the `modulesPath`
@@ -252,6 +261,146 @@ let
     lib.optional (lib.hasSuffix ".package" opt.name && attribute != null) {
       ${lib.head attribute} = module;
     };
+
+  # The common parent of the options that one module file declares:
+  # `services.foo` for `services.foo.enable` and `services.foo.settings.port`.
+  # A file that also declares options elsewhere has no useful common parent. Its
+  # name is then the parent of an `enable` option that has the name of the file.
+  # Gives `null` if there is no such parent.
+  moduleLoc =
+    file: opts:
+    let
+      parents = map (opt: lib.init opt.loc) opts;
+      common = lib.foldl' lib.lists.commonPrefix (lib.head parents) parents;
+
+      path = lib.splitString "/" (toString file);
+      fileName = lib.removeSuffix ".nix" (lib.last path);
+      moduleName = if fileName == "default" then lib.last (lib.init path) else fileName;
+      enabled = lib.filter (loc: lib.length loc >= 2 && lib.last loc == moduleName) (
+        map (opt: lib.init opt.loc) (lib.filter (opt: lib.last opt.loc == "enable") opts)
+      );
+    in
+    if opts == [ ] then
+      null
+    else if lib.length common >= 2 then
+      common
+    else if enabled != [ ] then
+      lib.head (lib.sort (a: b: lib.length a < lib.length b) enabled)
+    else
+      null;
+
+  # The page of a manual chapter below `https://docs.nixos.org/nixos/services/`.
+  # The site names it after the Markdown file, or after the directory of a
+  # `default.md`.
+  chapterId =
+    file:
+    let
+      name = lib.removeSuffix ".md" (baseNameOf file);
+    in
+    lib.unsafeDiscardStringContext (if name == "default" then baseNameOf (dirOf file) else name);
+
+  # The introduction in the manual chapter of a module: the text between the
+  # title and the first section, with links to other parts of the manual as full
+  # URLs.
+  moduleIntro =
+    text:
+    let
+      manualUrl = "https://nixos.org/manual/nixos/unstable/";
+      lines = lib.splitString "\n" text;
+      body = if lib.hasPrefix "# " (lib.head lines) then lib.tail lines else lines;
+      sectionIndex = lib.lists.findFirstIndex (lib.hasPrefix "## ") (lib.length body) body;
+    in
+    # `fix-xrefs.lua` handles the links to options.
+    lib.replaceStrings
+      [ "[](#opt-" "](#opt-" "[](#" "](#" ]
+      [ "[](#opt-" "](#opt-" "[the manual](${manualUrl}#" "](${manualUrl}#" ]
+      (lib.trim (lib.concatStringsSep "\n" (lib.take sectionIndex body)));
+
+  # `meta.description` of a package in nixpkgs, or `null`.
+  packageDescription =
+    attribute:
+    let
+      result = safeEval (
+        lib.attrByPath (
+          lib.splitString "." attribute
+          ++ [
+            "meta"
+            "description"
+          ]
+        ) null nixpkgs
+      );
+    in
+    if result.success then result.value else null;
+
+  # Entries for the modules themselves, such as `services.foo`. The contents come
+  # from the `meta` block of the module. A module without an introduction in the
+  # manual has the description of its default package. A module that has no
+  # information has no entry.
+  moduleEntries =
+    {
+      describePackage ? packageDescription,
+    }:
+    { config, opts }:
+    let
+      meta = config.meta or { };
+      maintainers = meta.maintainers or { };
+      teams = meta.teams or { };
+      # Attribute names must not have a string context.
+      fileKey = file: lib.unsafeDiscardStringContext (toString file);
+      docs = lib.groupBy (doc: fileKey doc.file) (meta.doc or [ ]);
+
+      optionNames = lib.listToAttrs (map (opt: lib.nameValuePair opt.name null) opts);
+      optsByFile = lib.zipAttrs (
+        lib.concatMap (opt: map (file: { ${fileKey file} = opt; }) opt.declarations) opts
+      );
+      packageDefaults = lib.zipAttrsWith (_: lib.head) (
+        map (opt: { ${opt.name} = opt; }) (lib.filter (opt: lib.last opt.loc == "package") opts)
+      );
+
+      files = lib.attrNames (maintainers // teams // docs);
+      located = lib.filter (x: x.loc != null && !(optionNames ? ${lib.showOption x.loc})) (
+        map (file: {
+          inherit file;
+          loc = moduleLoc file (optsByFile.${file} or [ ]);
+        }) files
+      );
+
+      mkEntry =
+        name: modules:
+        let
+          collect = attrs: lib.unique (lib.concatMap (x: attrs.${x.file} or [ ]) modules);
+          chapters = map (doc: doc.value) (collect docs);
+          intros = lib.filter (intro: intro != "") (map (file: moduleIntro (lib.readFile file)) chapters);
+          packages = lib.concatMap lib.attrNames (
+            moduleOfPackageOption (packageDefaults."${name}.package" or { name = ""; })
+          );
+          descriptions = intros ++ lib.filter (text: text != null) (map describePackage packages);
+        in
+        {
+          inherit name;
+          inherit (lib.head modules) loc;
+          declarations = map (x: x.file) modules;
+          description = if descriptions == [ ] then null else lib.head descriptions;
+          manual_id = if chapters == [ ] then null else chapterId (lib.head chapters);
+          maintainers = map (lib.intersectAttrs {
+            name = null;
+            github = null;
+            email = null;
+          }) (collect maintainers);
+          teams = map (team: {
+            shortName = team.shortName or team.github or "";
+            scope = team.scope or null;
+            github = team.github or null;
+          }) (collect teams);
+        };
+    in
+    lib.filter (
+      entry:
+      entry.description != null
+      || entry.manual_id != null
+      || entry.maintainers != [ ]
+      || entry.teams != [ ]
+    ) (lib.mapAttrsToList mkEntry (lib.groupBy (x: lib.showOption x.loc) located));
 
   # Base schemas from official flake-schemas input extended with custom schemas
   schemas = flake-schemas.exportedSchemas // (resolved.schemas or { });
@@ -426,9 +575,17 @@ rec {
   };
   all = packages ++ apps ++ options;
 
-  nixos-options = readNixOSOptions { module = nixpkgsBaseModules; };
+  nixos-options = readNixOSOptions {
+    module = nixpkgsBaseModules;
+    extraEntries = moduleEntries { };
+  };
 
-  inherit moduleOfPackageOption;
+  inherit
+    moduleEntries
+    moduleOfPackageOption
+    chapterId
+    moduleIntro
+    ;
 
   # Links from a package to the modules that use it.
   nixos-package-links = {

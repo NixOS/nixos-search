@@ -121,7 +121,7 @@ packagesBody query from size sort selectedBuckets =
         , bucketFilters = bucketFilters
         , negatedFields = [ "package_attr_name" ]
         , ranking = packagesRanking
-        , rescore = Just { field = "package_attr_name", weight = 30.3 }
+        , rescore = Just { field = "package_attr_name", weight = 30.3, padding = Nothing }
         }
 
 
@@ -160,7 +160,7 @@ optionsBody types query from size sort =
         , bucketFilters = []
         , negatedFields = [ "option_name" ]
         , ranking = optionsRanking
-        , rescore = Just { field = "option_name", weight = 22.3 }
+        , rescore = Just { field = "option_name", weight = 22.3, padding = Just moduleEntryPadding }
         }
 
 
@@ -986,6 +986,32 @@ filterByType types =
             ]
 
 
+{-| The field whose length the rescore reads, and how much the result counts.
+
+`padding` counts the name of a document without the field `whenMissing` as `by`
+characters longer than it is.
+
+-}
+type alias Rescore =
+    { field : String
+    , weight : Float
+    , padding : Maybe { whenMissing : String, by : Int }
+    }
+
+
+{-| Rank the entry for a module just below the `enable` option of that module.
+
+Only the entry for a module has no `option_type`. Its name is a prefix of the
+names of all its options, so its real length would put it above them. The
+padding is the length of `.enable`. It makes the name as long as the name of
+that option, and `enableLeaf` then puts that option first.
+
+-}
+moduleEntryPadding : { whenMissing : String, by : Int }
+moduleEntryPadding =
+    { whenMissing = "option_type", by = 7 }
+
+
 {-| Nudge shorter names up, once the ranking has settled on a page of them.
 
 A rescore only reorders the window it is given, so it is a tie-break among hits
@@ -993,12 +1019,25 @@ the query already liked rather than a scoring signal of its own. Documents
 without the field score 0 instead of dividing by nothing.
 
 -}
-rescoreQuery : { field : String, weight : Float } -> ( String, Json.Encode.Value )
-rescoreQuery { field, weight } =
+rescoreQuery : Rescore -> ( String, Json.Encode.Value )
+rescoreQuery { field, weight, padding } =
     let
+        length : String
+        length =
+            "doc['" ++ field ++ "'].value.length()"
+
+        paddedLength : String
+        paddedLength =
+            case padding of
+                Just { whenMissing, by } ->
+                    "(" ++ length ++ " + (doc['" ++ whenMissing ++ "'].size() == 0 ? " ++ String.fromInt by ++ " : 0))"
+
+                Nothing ->
+                    length
+
         source : String
         source =
-            "doc['" ++ field ++ "'].size() == 0 ? 0 : 1.0 / doc['" ++ field ++ "'].value.length()"
+            "doc['" ++ field ++ "'].size() == 0 ? 0 : 1.0 / " ++ paddedLength
     in
     ( "rescore"
     , Json.Encode.object
@@ -1031,7 +1070,7 @@ encodeRequestBody :
     , bucketFilters : List ( String, Clause )
     , negatedFields : List String
     , ranking : List String -> Ranking
-    , rescore : Maybe { field : String, weight : Float }
+    , rescore : Maybe Rescore
     }
     -> Json.Encode.Value
 encodeRequestBody request =

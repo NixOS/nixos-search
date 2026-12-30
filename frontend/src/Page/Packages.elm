@@ -9,9 +9,7 @@ module Page.Packages exposing
     , ResultPackageHydra
     , ResultPackageHydraPath
     , ResultPackageLicense
-    , ResultPackageMaintainer
     , ResultPackageProblem
-    , ResultPackageTeam
     , Screenshot
     , decodeResultAggregations
     , decodeResultItemSource
@@ -74,6 +72,7 @@ import Json.Decode
 import Json.Decode.Pipeline
 import Json.Encode
 import List.Extra
+import Maintainers exposing (Maintainer, Team)
 import Material.Icons as Icons
 import Ports
 import Regex
@@ -112,8 +111,8 @@ type alias ResultItemSource =
     , longDescription : Maybe String
     , licenses : List ResultPackageLicense
     , licenseExpression : Maybe LicenseExpression
-    , maintainers : List ResultPackageMaintainer
-    , teams : List ResultPackageTeam
+    , maintainers : List Maintainer
+    , teams : List Team
     , platforms : List String
     , position : Maybe String
     , homepage : List String
@@ -202,21 +201,6 @@ type LicenseExpression
     | LicenseOr (List LicenseExpression)
     | LicenseWith LicenseExpression LicenseExpression
     | LicensePlus LicenseExpression
-
-
-type alias ResultPackageMaintainer =
-    { name : Maybe String
-    , email : Maybe String
-    , github : Maybe String
-    }
-
-
-type alias ResultPackageTeam =
-    { members : Maybe (List ResultPackageMaintainer)
-    , scope : Maybe String
-    , shortName : String
-    , githubTeams : Maybe (List String)
-    }
 
 
 type alias ResultPackageHydra =
@@ -1149,105 +1133,6 @@ viewResultItem saveData showIconMargin screenshotShown nixosChannels channel sho
                        )
                 )
 
-        showMaintainer maintainer =
-            let
-                githubHandle =
-                    Maybe.map (String.append "@") maintainer.github
-
-                name =
-                    Maybe.withDefault (Maybe.withDefault "Unknown" maintainer.github) maintainer.name
-
-                nameHtml =
-                    case maintainer.github of
-                        Just github ->
-                            a [ href ("https://github.com/" ++ github) ] [ text name ]
-
-                        Nothing ->
-                            text name
-
-                githubHtml =
-                    case githubHandle of
-                        Just handle ->
-                            [ text " ("
-                            , code [] [ text handle ]
-                            , text ")"
-                            ]
-
-                        Nothing ->
-                            []
-
-                emailHtml =
-                    case maintainer.email of
-                        Just email ->
-                            [ text " <"
-                            , a [ href ("mailto:" ++ email) ] [ text email ]
-                            , text ">"
-                            ]
-
-                        Nothing ->
-                            []
-
-                ( onClickAttr, _ ) =
-                    case githubHandle of
-                        Just handle ->
-                            ( [ onClick (CopyToClipboard handle) ], [] )
-
-                        Nothing ->
-                            ( [], [] )
-            in
-            li (class "maintainer-list-item" :: onClickAttr) (nameHtml :: githubHtml ++ emailHtml)
-
-        linkAllMaintainers maintainers =
-            let
-                ghHandles =
-                    List.filterMap (\m -> Maybe.map (String.append "@") m.github) maintainers
-            in
-            optionals (not (List.isEmpty ghHandles))
-                [ li [ class "maintainer-list-item", onClick (CopyToClipboard (String.join " " ghHandles)) ]
-                    [ text "Copy all maintainers' GitHub handles" ]
-                ]
-
-        showTeam team =
-            let
-                showTeamEntry githubTeam =
-                    [ text " "
-                    , a
-                        [ href (String.append "https://github.com/orgs/NixOS/teams/" githubTeam) ]
-                        [ text ("@NixOS/" ++ githubTeam) ]
-                    ]
-
-                scope : List (Html msg)
-                scope =
-                    case Maybe.withDefault "" team.scope of
-                        "" ->
-                            []
-
-                        nonEmptyScope ->
-                            [ ul [] [ li [] [ em [] [ text nonEmptyScope ] ] ] ]
-            in
-            li [] <|
-                case Maybe.withDefault [] team.githubTeams of
-                    [] ->
-                        text team.shortName :: scope
-
-                    githubTeams ->
-                        text (team.shortName ++ ":")
-                            :: List.concatMap showTeamEntry githubTeams
-                            ++ scope
-
-        mailtoAllMaintainers maintainers =
-            let
-                maintainerMails =
-                    List.filterMap (\m -> m.email) maintainers
-            in
-            optionals (List.length maintainerMails > 1)
-                [ li [ class "maintainer-list-item" ]
-                    [ a
-                        [ class "mail-all-maintainers", href ("mailto:" ++ String.join "," maintainerMails) ]
-                        [ text "✉️ Mail to all maintainers" ]
-                    ]
-                ]
-
         showPlatform platform =
             case List.Extra.find (\x -> x.id == channel) nixosChannels of
                 Just channelDetails ->
@@ -1269,15 +1154,12 @@ viewResultItem saveData showIconMargin screenshotShown nixosChannels channel sho
 
                       else
                         ul []
-                            (List.map showMaintainer item.source.maintainers
-                                ++ mailtoAllMaintainers item.source.maintainers
-                                ++ linkAllMaintainers item.source.maintainers
-                            )
+                            (Maintainers.viewMaintainers CopyToClipboard item.source.maintainers)
                     ]
                 , div []
                     (optionals (not (List.isEmpty item.source.teams))
                         [ h3 [] [ text "Teams" ]
-                        , ul [] (List.map showTeam item.source.teams)
+                        , ul [] (Maintainers.viewTeams item.source.teams)
                         ]
                     )
                 , div []
@@ -2022,8 +1904,8 @@ decodeResultItemSource =
         |> Json.Decode.Pipeline.optional "package_license_expression"
             (Json.Decode.nullable decodeLicenseExpression)
             Nothing
-        |> Json.Decode.Pipeline.required "package_maintainers" (Json.Decode.list decodeResultPackageMaintainer)
-        |> Json.Decode.Pipeline.required "package_teams" (Json.Decode.list decodeResultPackageTeam)
+        |> Json.Decode.Pipeline.required "package_maintainers" (Json.Decode.list Maintainers.decodeMaintainer)
+        |> Json.Decode.Pipeline.required "package_teams" (Json.Decode.list Maintainers.decodeTeam)
         |> Json.Decode.Pipeline.required "package_platforms" (Json.Decode.map filterPlatforms (Json.Decode.list Json.Decode.string))
         |> Json.Decode.Pipeline.required "package_position" (Json.Decode.nullable Json.Decode.string)
         |> Json.Decode.Pipeline.required "package_homepage" decodeHomepage
@@ -2204,29 +2086,6 @@ decodeLicenseExpression =
                     other ->
                         Json.Decode.fail ("Unknown license expression kind: " ++ other)
             )
-
-
-decodeResultPackageMaintainer : Json.Decode.Decoder ResultPackageMaintainer
-decodeResultPackageMaintainer =
-    Json.Decode.map3 ResultPackageMaintainer
-        (Json.Decode.oneOf
-            [ Json.Decode.field "name" (Json.Decode.map Just Json.Decode.string)
-            , Json.Decode.field "email" (Json.Decode.map Just Json.Decode.string)
-            , Json.Decode.field "github" (Json.Decode.map Just Json.Decode.string)
-            , Json.Decode.succeed Nothing
-            ]
-        )
-        (Json.Decode.field "email" (Json.Decode.nullable Json.Decode.string))
-        (Json.Decode.field "github" (Json.Decode.nullable Json.Decode.string))
-
-
-decodeResultPackageTeam : Json.Decode.Decoder ResultPackageTeam
-decodeResultPackageTeam =
-    Json.Decode.map4 ResultPackageTeam
-        (Json.Decode.field "members" (Json.Decode.nullable (Json.Decode.list decodeResultPackageMaintainer)))
-        (Json.Decode.field "scope" (Json.Decode.nullable Json.Decode.string))
-        (Json.Decode.field "shortName" Json.Decode.string)
-        (Json.Decode.field "githubTeams" (Json.Decode.nullable (Json.Decode.list Json.Decode.string)))
 
 
 decodeResultPackageHydra : Json.Decode.Decoder ResultPackageHydra
