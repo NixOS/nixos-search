@@ -143,6 +143,86 @@ class StoreIconsTest(unittest.TestCase):
         self.assertIn(root, self.scan(f"app {app}")["app"]["icons"])
         self.assertEqual(self.downloads(), ["a", "b"])
 
+    def test_linked_icons_share_target_and_keep_alias_rank(self) -> None:
+        images = self.output(store("b"), {"/symbolic": b"large", "/logo": b"vector"})
+        theme = self.output(
+            store("c"),
+            {
+                "/theme/256x256/app.png": "../../../" + Path(images).name + "/symbolic",
+                "/other": images + "/logo",
+            },
+        )
+        unrelated = self.output(store("d"), {"/unused": b"unused"})
+        app = self.output(
+            store("a"),
+            {
+                desktop: b"[Desktop Entry]\nIcon=app",
+                "/share/applications/other.desktop": b"[Desktop Entry]\nIcon=other.svg",
+                "/share/icons": theme + "/theme",
+                "/share/pixmaps/32x32/app.png": b"small",
+                "/share/pixmaps/other.svg": theme + "/other",
+                "/share/pixmaps/unused.svg": unrelated + "/unused",
+            },
+        )
+        packages = self.scan(f"app {app}")
+        icons = packages["app"]["icons"]
+        self.assertEqual((self.images / icons["app"]).read_bytes(), b"large")
+        self.assertTrue(icons["other.svg"].endswith(".svg"))
+        self.assertEqual((self.images / icons["other.svg"]).read_bytes(), b"vector")
+        self.assertEqual(self.scan(f"app {app}"), packages)
+        self.assertCountEqual(self.downloads(), ["a", "b"])
+
+    def test_linked_wrapper_skips_unavailable_target(self) -> None:
+        item = self.output(store("d"), {desktop: b"[Desktop Entry]\nIcon=app"})
+        missing = self.output(store("b"), {"/logo": b"missing"})
+        del self.responses["b" * 32 + ".narinfo"]
+        target = self.output(store("c"), {"/": b"image"})
+        wrapper = self.output(
+            store("a"),
+            {
+                desktop: item + desktop,
+                "/share/icons/app.svg": missing + "/logo",
+                picture: target,
+            },
+        )
+        icons = self.scan(f"app {wrapper}")["app"]["icons"]
+        self.assertEqual((self.images / icons["app"]).read_bytes(), b"image")
+        self.assertCountEqual(self.downloads(), ["c", "d"])
+
+    def test_link_cycles_and_invalid_targets(self) -> None:
+        other = self.output(
+            store("b"),
+            {"/theme/app.png": store("a") + picture, "/theme/loop": store("a") + "/share/icons"},
+        )
+        app = self.output(
+            store("a"),
+            {
+                desktop: b"[Desktop Entry]\nIcon=app",
+                "/share/icons": other + "/theme",
+                picture: other + "/theme/app.png",
+                "/share/pixmaps/app.svg": store("c") + "/missing",
+                "/share/pixmaps/outside": "../../../../store/" + Path(store("d")).name,
+                "/share/pixmaps/bad": "/nix/store/invalid-name/logo",
+            },
+        )
+        self.assertEqual(self.scan(f"app {app}")["app"]["icons"], {})
+        self.assertEqual(self.downloads(), ["a"])
+        self.assertEqual(self.requests.count("b" * 32 + ".ls"), 1)
+        self.assertIn("c" * 32 + ".ls", self.requests)
+        self.assertNotIn("d" * 32 + ".ls", self.requests)
+        self.assertNotIn("invalid.ls", self.requests)
+
+    def test_linked_listing_budget_counts_misses(self) -> None:
+        limit = index["MAX_ICON_OUTPUTS"]
+        links = {f"/share/icons/{i}": f"/nix/store/{i:032d}-theme/icons" for i in range(limit + 5)}
+        app = self.output(
+            store("a"), {desktop: b"[Desktop Entry]\nIcon=app", **links, picture: b"local"}
+        )
+        icons = self.scan(f"app {app}")["app"]["icons"]
+        self.assertEqual((self.images / icons["app"]).read_bytes(), b"local")
+        self.assertEqual(sum(name.endswith(".ls") for name in self.requests), limit + 1)
+        self.assertEqual(self.downloads(), ["a"])
+
     def test_absolute_icons(self) -> None:
         root = self.output(store("b", "image.png"), {"/": b"root"})
         nested = self.output(store("c"), {picture: b"nested"}) + picture
