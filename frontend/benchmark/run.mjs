@@ -5,11 +5,16 @@
  * scores curated queries against our live ES instance.
  *
  * Usage:
- *   node benchmark/run.mjs [--packages <path>] [--options <path>] [--channel <branch>] [--schema <n>] [--index <name>] [--k <n>] [--persistence <f>]
+ *   node benchmark/run.mjs [--packages <path>] [--options <path>] [--channel <branch>] [--schema <n>] [--index <name>] [--base <frontend>] [--k <n>] [--persistence <f>]
  *
  * `--index` names a concrete index instead of the `latest-<schema>-<channel>`
  * alias, which pins an A/B to one nixpkgs evaluation once the alias has moved
  * on to a newer one.
+ *
+ * `--base` names the `frontend` directory of a second checkout. Its query
+ * builder is scored on the same curated queries and the same index, and the
+ * report shows the difference. The index changes with each nixpkgs update, so
+ * figures from two reports do not show the effect of a change to the query.
  *
  * Each curated query is an object:
  *
@@ -34,7 +39,7 @@
  *               anything else on the page counts as noise. Required for RBP.
  */
 
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -70,6 +75,7 @@ const { values: args } = parseArgs({
         channel: { type: "string", default: "nixos-unstable" },
         schema: { type: "string" },
         index: { type: "string" },
+        base: { type: "string" },
         k: { type: "string", default: "10" },
         persistence: { type: "string", default: "0.8" },
     },
@@ -80,7 +86,7 @@ const { values: args } = parseArgs({
 const K = parseInt(args.k, 10);
 const P = parseFloat(args.persistence);
 const SCHEMA = args.schema ?? frontendSchema();
-const INDEX = args.index ?? `latest-${SCHEMA}-${args.channel}`;
+const INDEX_NAME = args.index ?? `latest-${SCHEMA}-${args.channel}`;
 const ES_URL =
     process.env.ELASTICSEARCH_URL || "https://search.nixos.org/backend";
 const ES_USER = process.env.ELASTICSEARCH_USERNAME || "aWVSALXpZv";
@@ -88,18 +94,26 @@ const ES_PASS =
     process.env.ELASTICSEARCH_PASSWORD || "X8gPHnzL52wFEekuxsfQ9cSh";
 const AUTH = "Basic " + Buffer.from(`${ES_USER}:${ES_PASS}`).toString("base64");
 
-// Compile elm
-const tmpDir = mkdtempSync(join(tmpdir(), "nixos-search-benchmark-"));
-const workerPath = join(tmpDir, "benchmark.js");
-console.error(`[benchmark] compiling Benchmark.elm → ${workerPath}`);
-execSync(
-    `node_modules/.bin/elm make src/Benchmark.elm --optimize --output ${workerPath}`,
-    { cwd: FRONTEND_DIR, stdio: ["ignore", "ignore", "inherit"] },
-);
-
+// Compile `Benchmark.elm` of a `frontend` directory and start it. The compiler
+// is always ours, so a base checkout needs no `node_modules`.
 const require = createRequire(import.meta.url);
-const { Elm } = require(workerPath);
-const app = Elm.Benchmark.init({ flags: {} });
+function startWorker(frontendDir) {
+    const tmpDir = mkdtempSync(join(tmpdir(), "nixos-search-benchmark-"));
+    const workerPath = join(tmpDir, "benchmark.js");
+    const elm = join(FRONTEND_DIR, "node_modules/.bin/elm");
+    console.error(
+        `[benchmark] compiling Benchmark.elm in ${frontendDir} → ${workerPath}`,
+    );
+    execFileSync(
+        elm,
+        ["make", "src/Benchmark.elm", "--optimize", "--output", workerPath],
+        { cwd: frontendDir, stdio: ["ignore", "ignore", "inherit"] },
+    );
+    return require(workerPath).Elm.Benchmark.init({ flags: {} });
+}
+
+const app = startWorker(FRONTEND_DIR);
+const baseApp = args.base ? startWorker(resolve(args.base)) : null;
 
 // Helpers
 const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
@@ -107,8 +121,8 @@ const MAX_ATTEMPTS = 5;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function esSearch(bodyJson) {
-    const url = `${ES_URL}/${INDEX}/_search`;
+async function esSearch(index, bodyJson) {
+    const url = `${ES_URL}/${index}/_search`;
     let lastErr;
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
         try {
@@ -146,6 +160,17 @@ async function esSearch(bodyJson) {
     }
     throw lastErr;
 }
+
+// The alias can move to a new index during a run. Resolve it once, so that all
+// queries read the same index and the report names it.
+async function resolveIndex(name) {
+    const data = await esSearch(name, '{"size":1,"_source":false}');
+    const hit = data.hits.hits[0];
+    if (!hit) throw new Error(`index ${name} is empty`);
+    return hit._index;
+}
+
+const INDEX = await resolveIndex(INDEX_NAME);
 
 // ES returns hits in score order per index, so no re-sort is needed;
 // dedup is kept for parity with the previous merged ranker.
@@ -308,7 +333,7 @@ function conditionalRBP(ranked, relevant, p) {
     return num / denom;
 }
 
-function nextBody(query, k) {
+function nextBody(app, query, k) {
     return new Promise((resolve) => {
         const sub = app.ports.gotBodies.subscribe(function handler(bodies) {
             app.ports.gotBodies.unsubscribe(handler);
@@ -318,30 +343,49 @@ function nextBody(query, k) {
     });
 }
 
+// Score one page of hits against the gold set of its query.
+function scorePage(q, data, field, prefix) {
+    const ranked = rankHits(data.hits.hits, field, prefix, K);
+    const relevant = flatRelevant(q);
+    return {
+        id: q.id,
+        q: q.q,
+        category: q.category,
+        relevant: q.relevant,
+        ranked,
+        matched: data.hits.total.value,
+        matchedExact: data.hits.total.relation === "eq",
+        mrr: reciprocalRank(ranked, relevant),
+        success: successAtK(ranked, relevant, K),
+        recall: recallAtK(ranked, relevant, K),
+        rbp: q.exhaustive ? conditionalRBP(ranked, relevant, P) : null,
+        bestrr: bestReciprocalRank(ranked, bestAnswer(q)),
+        ndcg: ndcgAtK(ranked, q, K),
+    };
+}
+
 // Score one curated file against a single index. `bodyKey` selects which of the
-// two bodies the Elm worker emits; `field`/`prefix` build the ranked ids.
+// two bodies the Elm worker emits; `field`/`prefix` build the ranked ids. With
+// `--base`, each result carries the result of the base query as `base`. Equal
+// request bodies are sent once.
 async function scoreTrack(queries, bodyKey, field, prefix) {
     const results = [];
     for (const q of queries) {
-        const bodies = await nextBody(q.q, K);
-        const data = await esSearch(bodies[bodyKey]);
-        const ranked = rankHits(data.hits.hits, field, prefix, K);
-        const relevant = flatRelevant(q);
-        results.push({
-            id: q.id,
-            q: q.q,
-            category: q.category,
-            relevant: q.relevant,
-            ranked,
-            matched: data.hits.total.value,
-            matchedExact: data.hits.total.relation === "eq",
-            mrr: reciprocalRank(ranked, relevant),
-            success: successAtK(ranked, relevant, K),
-            recall: recallAtK(ranked, relevant, K),
-            rbp: q.exhaustive ? conditionalRBP(ranked, relevant, P) : null,
-            bestrr: bestReciprocalRank(ranked, bestAnswer(q)),
-            ndcg: ndcgAtK(ranked, q, K),
-        });
+        const body = (await nextBody(app, q.q, K))[bodyKey];
+        const result = scorePage(q, await esSearch(INDEX, body), field, prefix);
+        if (baseApp) {
+            const baseBody = (await nextBody(baseApp, q.q, K))[bodyKey];
+            result.base =
+                baseBody === body
+                    ? { ...result }
+                    : scorePage(
+                          q,
+                          await esSearch(INDEX, baseBody),
+                          field,
+                          prefix,
+                      );
+        }
+        results.push(result);
     }
     return results;
 }
@@ -590,20 +634,32 @@ const FOOTNOTES = Object.entries(METRICS).map(
     ([key, { note }]) => `[^${key}]: ${oneLine(note)}`,
 );
 
+const fixed = (x) => (x === null ? "-" : x.toFixed(3));
+
+// The signed difference between two scores as the report prints them.
+function change(base, value) {
+    if (base === null || value === null) return "-";
+    const diff = Number(value.toFixed(3)) - Number(base.toFixed(3));
+    return Math.abs(diff) < 0.0005
+        ? "="
+        : `${diff > 0 ? "+" : ""}${diff.toFixed(3)}`;
+}
+
 // One `## <label>` section: Overall + By-category tables for a single track.
 function section(label, results, weights) {
-    // RBP only covers the closed-set queries that returned something, BestRR
-    // only the ones that name a best answer.
-    const closed = results.filter((r) => r.rbp !== null);
-    const ordinal = results.filter((r) => r.bestrr !== null);
-    const agg = (rows, pick) => weightedMean(rows, weights, pick);
-    const overall = {
-        success: agg(results, (r) => r.success),
-        mrr: agg(results, (r) => r.mrr),
-        recall: agg(results, (r) => r.recall),
-        rbp: agg(closed, (r) => r.rbp),
-        bestrr: agg(ordinal, (r) => r.bestrr),
-        ndcg: agg(results, (r) => r.ndcg),
+    // One `Overall` row. RBP only covers the closed-set queries that returned
+    // something, BestRR only the ones that name a best answer.
+    const overallRow = (key) => {
+        const covered = (rows) => rows.filter((r) => r[key] !== null);
+        const score = (rows) =>
+            weightedMean(covered(rows), weights, (r) => r[key]);
+        const value = score(results);
+        const row = [metric(key), fixed(value)];
+        if (baseApp) {
+            const base = score(results.map((r) => r.base));
+            row.push(fixed(base), change(base, value));
+        }
+        return [...row, covered(results).length];
     };
     const byCategory = {};
     for (const r of results) {
@@ -621,23 +677,15 @@ function section(label, results, weights) {
          they come from are in \`WEIGHTS\` in \`run.mjs\`.`.replace(/\s+/g, " "),
         "",
         table(
-            ["metric", "value", metric("n")],
             [
-                [metric("success"), overall.success.toFixed(3), results.length],
-                [metric("mrr"), overall.mrr.toFixed(3), results.length],
-                [metric("recall"), overall.recall.toFixed(3), results.length],
-                [
-                    metric("rbp"),
-                    overall.rbp === null ? "-" : overall.rbp.toFixed(3),
-                    closed.length,
-                ],
-                [
-                    metric("bestrr"),
-                    overall.bestrr === null ? "-" : overall.bestrr.toFixed(3),
-                    ordinal.length,
-                ],
-                [metric("ndcg"), overall.ndcg.toFixed(3), results.length],
+                "metric",
+                "value",
+                ...(baseApp ? ["base", "change"] : []),
+                metric("n"),
             ],
+            ["success", "mrr", "recall", "rbp", "bestrr", "ndcg"].map(
+                overallRow,
+            ),
         ),
         "",
         "### By category",
@@ -697,6 +745,51 @@ const perQuery = [
         a.track.localeCompare(b.track),
 );
 
+// The queries whose scores differ from those of the base query.
+function changedSection() {
+    const keys = ["success", "mrr", "recall", "rbp", "bestrr", "ndcg"];
+    const changed = perQuery.filter((r) =>
+        keys.some((key) => r[key] !== r.base[key]),
+    );
+    const versus = (r, key) =>
+        r.base[key] === r[key]
+            ? fixed(r[key])
+            : `${fixed(r.base[key])} → ${fixed(r[key])}`;
+    const top = (r) => r.ranked.slice(0, 3).join(", ");
+    return [
+        "## Changes from base",
+        "",
+        `> ${changed.length} of ${perQuery.length} results score differently. ` +
+            "Both sides use the same index and the same curated queries.",
+        "",
+        ...(changed.length
+            ? [
+                  table(
+                      [
+                          "id",
+                          "track",
+                          "q",
+                          "category",
+                          ...keys.map((key) => METRICS[key].label),
+                          "top-3 base",
+                          "top-3 ranked",
+                      ],
+                      changed.map((r) => [
+                          r.id,
+                          r.track,
+                          r.q,
+                          r.category,
+                          ...keys.map((key) => versus(r, key)),
+                          top(r.base),
+                          top(r),
+                      ]),
+                  ),
+                  "",
+              ]
+            : []),
+    ];
+}
+
 const lines = [
     "# Relevance benchmark: frontend query vs deployed ES",
     "",
@@ -704,6 +797,7 @@ const lines = [
     "",
     ...section("Packages", pkgResults, WEIGHTS.packages),
     ...section("Options", optResults, WEIGHTS.options),
+    ...(baseApp ? changedSection() : []),
     "<details>",
     "<summary>Per-query results</summary>",
     "",

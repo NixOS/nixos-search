@@ -22,6 +22,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
+        with:
+          # The checkout is a merge commit. Its first parent is the base.
+          fetch-depth: 2
+
+      - name: Checkout base
+        run: git worktree add --detach "$RUNNER_TEMP/base" HEAD^1
 
       - name: Set up Node
         uses: actions/setup-node@v7
@@ -38,7 +44,7 @@ jobs:
         env:
           # Send the queries directly to Elasticsearch. Netlify can stop a run with a 403 challenge page.
           ELASTICSEARCH_URL: https://nixos-search-7-1733963800.us-east-1.bonsaisearch.net
-        run: npm --prefix frontend --silent run benchmark > benchmark_report.md
+        run: npm --prefix frontend --silent run benchmark -- --base "$RUNNER_TEMP/base/frontend" > benchmark_report.md
 
       - name: report
         run: |
