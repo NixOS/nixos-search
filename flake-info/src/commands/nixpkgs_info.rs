@@ -115,14 +115,18 @@ impl IconTheme {
         found
     }
 
-    /// Only use verified attribute-to-icon mappings. For example, nixpkgs'
-    /// xed is an instruction decoder, while Papirus' xed is a text editor.
+    /// Verify each mapping against a visible desktop entry's Icon and a Papirus asset.
+    /// nixpkgs' xed is an instruction decoder, while Papirus' xed is a text editor.
     fn package_icon(&mut self, attribute: &str, entries: &[DesktopEntry]) -> Option<PathBuf> {
         if !entries.is_empty() {
             return None;
         }
         let icon = match attribute {
+            "gitkraken" => "gitkraken",
+            "obsidian" => "obsidian",
+            "postman" => "postman",
             "steam" => "steam",
+            "zotero" => "zotero",
             _ => return None,
         };
         self.lookup(icon)
@@ -903,26 +907,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let apps = dir.path().join("64x64/apps");
         std::fs::create_dir_all(&apps).unwrap();
+        let mut empty_theme = IconTheme::new(dir.path().join("empty"));
         let mut theme = IconTheme::new(dir.path().to_owned());
-        assert_eq!(theme.package_icon("steam", &[]), None);
+        for name in ["gitkraken", "obsidian", "postman", "steam", "zotero"] {
+            assert_eq!(empty_theme.package_icon(name, &[]), None);
+            let path = apps.join(format!("{name}.svg"));
+            std::fs::write(&path, b"<svg/>").unwrap();
+            assert_eq!(theme.package_icon(name, &[]), Some(path));
 
-        for name in ["steam", "xed"] {
-            std::fs::write(apps.join(format!("{name}.svg")), b"<svg/>").unwrap();
+            for no_display in [false, true] {
+                let entry = DesktopEntry {
+                    no_display,
+                    ..Default::default()
+                };
+                assert_eq!(theme.package_icon(name, &[entry]), None);
+            }
         }
-        let mut theme = IconTheme::new(dir.path().to_owned());
-        assert_eq!(
-            theme.package_icon("steam", &[]),
-            Some(apps.join("steam.svg"))
-        );
-        for attribute in ["xed", "games.steam", "steam-unwrapped"] {
+        for attribute in ["xed", "Steam", "games.steam", "steam-unwrapped"] {
+            std::fs::write(apps.join(format!("{attribute}.svg")), b"<svg/>").unwrap();
             assert_eq!(theme.package_icon(attribute, &[]), None);
-        }
-        for no_display in [false, true] {
-            let entry = DesktopEntry {
-                no_display,
-                ..Default::default()
-            };
-            assert_eq!(theme.package_icon("steam", &[entry]), None);
         }
     }
 
