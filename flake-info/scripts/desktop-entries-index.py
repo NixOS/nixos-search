@@ -84,7 +84,7 @@ import tempfile
 import threading
 import urllib.parse
 from collections.abc import Callable, Generator, Hashable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from typing import Any, NotRequired, TypedDict, cast
 from xml.etree import ElementTree
 
@@ -202,9 +202,9 @@ LOCALIZED_FIELDS = {
 LOCALIZED_KEY = re.compile(rf"^({'|'.join(LOCALIZED_FIELDS)})\[([^\]]+)\]$")
 
 # Parsed entries are cached under this name plus the icon settings, since those
-# change the images stored alongside them. Bump the number when the entry shape
-# changes, so an older run's cache cannot serve entries missing the new fields.
-ENTRY_CACHE = "entries-5"
+# change the images stored alongside them. Bump this when the entry shape or
+# icon lookup changes, since missing icons are cached too.
+ENTRY_CACHE = "entries-6"
 
 # Mirrored screenshots are cached under this name plus the settings they were
 # rendered with. Bump the number when the record shape changes, as for entries.
@@ -219,6 +219,9 @@ NIX = ["nix", "--extra-experimental-features", "nix-command"]
 
 # How many symlinks to follow before giving up on an entry.
 MAX_SYMLINK_DEPTH = 8
+# Bound fan-out as well as depth when an icon tree links to many other outputs.
+MAX_ICON_OUTPUTS = 32
+STORE_OBJECT = re.compile(r"[0-9abcdfghijklmnpqrsvwxyz]{32}-[A-Za-z0-9+._?=-]{1,211}")
 
 DEFAULT_CACHE_DIR = (
     pathlib.Path(os.environ.get("XDG_CACHE_HOME", pathlib.Path.home() / ".cache"))
@@ -521,8 +524,16 @@ def render_screenshot(
         return (target.read_bytes(), ".webp")
 
 
-def walk_icons(root: Node, store_dir: str, path_hash: str) -> Iterator[tuple[str, str]]:
-    """Yield (visible icon path, regular NAR member) within this output only."""
+type IconCandidate = tuple[str, str | None, str]
+type Member = Callable[[str], bytes | None]
+
+
+def walk_icons(
+    root: Node, store_dir: str, path_hash: str, listing: Callable[[str], Listing | None]
+) -> Iterator[IconCandidate]:
+    """Yield visible path, linked store output (None for local), and regular member."""
+    # Keep node identities stable for cycle detection. Count misses against the limit too.
+    roots: dict[str, Node] = {}
     # Aliases can fan out to the same tree. Revisit only for a different rank
     # or a larger remaining link budget.
     seen: dict[tuple[int, tuple[bool, bool, int]], int] = {}
@@ -534,20 +545,39 @@ def walk_icons(root: Node, store_dir: str, path_hash: str) -> Iterator[tuple[str
         parents: list[tuple[str, Node]],
         depth: int,
         ancestors: frozenset[int],
-    ) -> Iterator[tuple[str, str]]:
+        output: str | None,
+    ) -> Iterator[IconCandidate]:
         parts = path.split("/")[::-1]
         while parts:
-            if parents[-1][1].get("type") != "directory":
+            if parents and parents[-1][1].get("type") != "directory":
                 return
             name = parts.pop()
             if name in ("", "."):
                 continue
             if name == "..":
-                if len(parents) == 1:
+                if not parents:
                     return
                 parents.pop()
                 continue
-            node = parents[-1][1].get("entries", {}).get(name)
+            if "\x00" in name:
+                return
+            if parents:
+                node = parents[-1][1].get("entries", {}).get(name)
+            else:
+                # An absolute link or '..' above an output brings us to the store.
+                target_hash = name.split("-", 1)[0]
+                if target_hash == path_hash:
+                    output = None
+                    node = root
+                else:
+                    if not STORE_OBJECT.fullmatch(name) or name[33:] in (".", ".."):
+                        return
+                    output = store_dir + name
+                    if output not in roots:
+                        if len(roots) >= MAX_ICON_OUTPUTS:
+                            return
+                        roots[output] = (listing(target_hash) or {}).get("root", {})
+                    node = roots[output]
             if not node:
                 return
             if node.get("type") == "symlink":
@@ -559,17 +589,17 @@ def walk_icons(root: Node, store_dir: str, path_hash: str) -> Iterator[tuple[str
                 if target.startswith("/"):
                     if not target.startswith(store_dir):
                         return
-                    if store_hash(target, store_dir) != path_hash:
-                        return
-                    target = target[len(store_dir) :].partition("/")[2]
-                    parents = [("", root)]
+                    target = target[len(store_dir) :]
+                    parents = []
                 parts.extend(reversed(target.split("/")))
             else:
                 parents.append((name, node))
 
+        if not parents:
+            return
         node = parents[-1][1]
         if node.get("type") == "regular":
-            yield visible, "/".join(name for name, _ in parents[1:])
+            yield visible, output, "/".join(name for name, _ in parents[1:])
         elif node.get("type") == "directory" and id(node) not in ancestors:
             key = id(node), icon_rank(visible + "/")
             if seen.get(key, MAX_SYMLINK_DEPTH) <= depth:
@@ -579,10 +609,10 @@ def walk_icons(root: Node, store_dir: str, path_hash: str) -> Iterator[tuple[str
             for name in node.get("entries", {}):
                 if not name or name in (".", "..") or "/" in name:
                     continue
-                yield from walk(f"{visible}/{name}", name, parents.copy(), depth, ancestors)
+                yield from walk(f"{visible}/{name}", name, parents.copy(), depth, ancestors, output)
 
     for directory in ICON_DIRS:
-        yield from walk(directory, directory, [("", root)], 0, frozenset({id(root)}))
+        yield from walk(directory, directory, [("", root)], 0, frozenset({id(root)}), None)
 
 
 def icon_rank(path: str) -> tuple[bool, bool, int]:
@@ -1024,21 +1054,21 @@ class Scanner:
         return None
 
     def icon_paths(self, path_hash: str, icon: str) -> list[str]:
-        """Files in one NAR that could supply the icon named `icon`, best first.
+        """Visible files that could supply the icon named `icon`, best first.
 
         An entry's `Icon` is usually a bare theme name, meaningful only once
         resolved against a real tree; an absolute path is taken as given.
         """
-        return [path for path, _ in self._icon_candidates(path_hash, icon)]
+        return [path for path, _, _ in self._icon_candidates(path_hash, icon)]
 
     def _icon_candidates(
         self, path_hash: str, icon: str, *, reuse: bool = False
-    ) -> list[tuple[str, str]]:
+    ) -> list[IconCandidate]:
         if icon.startswith("/"):
             if not icon.startswith(self.store_dir) or store_hash(icon, self.store_dir) != path_hash:
                 return []
             inner = icon[len(self.store_dir) :].partition("/")[2]
-            return [(inner, inner)]
+            return [(inner, None, inner)]
 
         # A worker reads several desktop entries from one NAR. Keep only its
         # current output indexed, and rank aliases by their visible paths.
@@ -1048,11 +1078,13 @@ class Scanner:
             listing = self.listing(path_hash)
             if listing is None:
                 return []
-            by_name: dict[str, list[tuple[str, str]]] = {}
-            for path, member in walk_icons(listing.get("root", {}), self.store_dir, path_hash):
+            by_name: dict[str, list[IconCandidate]] = {}
+            for path, output, member in walk_icons(
+                listing.get("root", {}), self.store_dir, path_hash, self.listing
+            ):
                 if path.endswith(self.icon_extensions):
                     stem = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
-                    by_name.setdefault(stem, []).append((path, member))
+                    by_name.setdefault(stem, []).append((path, output, member))
             if reuse:
                 self.local.icons = by_name
                 self.local.icon_hash = path_hash
@@ -1089,18 +1121,37 @@ class Scanner:
 
     # -- phase B ----------------------------------------------------------
 
-    def read_icon(
-        self, path_hash: str, icon: str | None, member: Callable[[str], bytes | None]
-    ) -> str | None:
-        """-> the name of the file written for an entry's icon, or None.
+    @contextmanager
+    def icon_members(self) -> Generator[Callable[[str, str], bytes | None]]:
+        """Open each requested output lazily, once per batch of desktop icons."""
+        with ExitStack() as stack:
+            opened: dict[str, Member | None] = {}
 
-        Search just this NAR. Package-specific fallbacks run after all desktop
-        entries have had a chance to supply their own icons.
-        """
+            def read(output: str, inner: str) -> bytes | None:
+                if output not in opened:
+                    path_hash = store_hash(output, self.store_dir)
+                    opened[output] = stack.enter_context(self.nar_members(path_hash, output))
+                member = opened[output]
+                return member(inner) if member else None
+
+            yield read
+
+    def read_icon(
+        self,
+        path_hash: str,
+        icon: str | None,
+        member: Member,
+        linked: Callable[[str, str], bytes | None] | None = None,
+    ) -> str | None:
+        """-> the name of the file written for an entry's icon, or None."""
         if not icon or self.icon_dir is None:
             return None
-        for inner, resolved in self._icon_candidates(path_hash, icon, reuse=True):
-            data = member(f"/{resolved}")
+        if linked is None:
+            with self.icon_members() as read:
+                return self.read_icon(path_hash, icon, member, read)
+        for inner, output, resolved in self._icon_candidates(path_hash, icon, reuse=True):
+            path = f"/{resolved}"
+            data = member(path) if output is None else linked(output, path)
             if data is None:
                 continue
             # A single-file NAR has no inner filename to supply the suffix.
@@ -1137,9 +1188,7 @@ class Scanner:
         return (self.icon_dir / icon_file).exists()
 
     @contextmanager
-    def nar_members(
-        self, path_hash: str, expected: str | None = None
-    ) -> Generator[Callable[[str], bytes | None] | None]:
+    def nar_members(self, path_hash: str, expected: str | None = None) -> Generator[Member | None]:
         """Share one temporary NAR across all requested members."""
         narinfo = self.get(f"{path_hash}.narinfo")
         if narinfo is None:
@@ -1158,6 +1207,7 @@ class Scanner:
         with tempfile.TemporaryDirectory() as workdir:
             nar_path = pathlib.Path(workdir) / "package.nar"
             nar_path.write_bytes(decompress(nar.content, fields.get("Compression", "xz")))
+            del nar  # Several temporary NARs can stay open for a batch of linked icons.
 
             def member(inner: str) -> bytes | None:
                 if inner != "/" and any(
@@ -1181,7 +1231,7 @@ class Scanner:
                 inner: entry for inner in inner_paths if (entry := known.get(inner)) is not None
             }
 
-        with self.nar_members(path_hash) as member:
+        with self.nar_members(path_hash) as member, self.icon_members() as linked:
             if member is None:
                 return {}
             for inner in wanted:
@@ -1191,7 +1241,7 @@ class Scanner:
                 if text is not None and inner.endswith(".desktop"):
                     entry = parse_desktop_file(text)
                     if entry is not None:
-                        entry["iconFile"] = self.read_icon(path_hash, entry["icon"], member)
+                        entry["iconFile"] = self.read_icon(path_hash, entry["icon"], member, linked)
                     parsed = entry
                 elif text is not None:
                     parsed = parse_metainfo(text)
@@ -1209,7 +1259,7 @@ class Scanner:
         if not icon.startswith(self.store_dir) or not icon.lower().endswith(self.icon_extensions):
             return None
         head, *parts = icon[len(self.store_dir) :].split("/")
-        if not re.fullmatch(r"[0-9abcdfghijklmnpqrsvwxyz]{32}-[A-Za-z0-9+._?=-]{1,211}", head):
+        if not STORE_OBJECT.fullmatch(head):
             return None
         if any(part in ("", ".", "..") or "\x00" in part for part in parts):
             return None
@@ -1240,15 +1290,15 @@ class Scanner:
                     node = node.get("entries", {}).get(part, {})
                 if node.get("type") == "regular":
                     wanted.append(icon)
-            elif self.icon_paths(path_hash, icon):
+            else:
                 wanted.append(icon)
         if not wanted:
             return known
-        with self.nar_members(path_hash, output) as member:
-            if member is None:
-                return known
+        with self.icon_members() as linked:
             for icon in wanted:
-                if name := self.read_icon(path_hash, icon, member):
+                if name := self.read_icon(
+                    path_hash, icon, lambda path: linked(output, path), linked
+                ):
                     known[icon] = name
         cached.write_text(json.dumps(known))
         return known
