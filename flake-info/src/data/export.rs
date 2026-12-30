@@ -290,6 +290,9 @@ pub enum Derivation {
         /// commonly share one icon. The images themselves are [Derivation::Icon]
         /// documents, which the frontend build turns into static files.
         package_desktop_icons: HashMap<String, String>,
+        /// Heading icon for packages without desktop entries.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        package_icon: Option<String>,
         /// Flattened out of the entries so they can be aggregated on, following
         /// `package_license_set` and `package_maintainers_set`.
         package_categories_set: Vec<String>,
@@ -460,6 +463,7 @@ impl TryFrom<(import::FlakeEntry, super::Flake)> for Derivation {
                     // Flakes carry no desktop entries; only nixpkgs indexes them.
                     package_desktop_entries: Vec::new(),
                     package_desktop_icons: HashMap::new(),
+                    package_icon: None,
                     package_categories_set: Vec::new(),
                     package_mime_types_set: Vec::new(),
                     package_problems: Vec::new(),
@@ -635,6 +639,7 @@ impl TryFrom<import::NixpkgsEntry> for Derivation {
                     package_nixos_modules: nixos_modules,
                     package_desktop_entries: desktop_entries,
                     package_desktop_icons: package.icons,
+                    package_icon: package.fallback_icon,
                     package_categories_set,
                     package_mime_types_set,
                     package_problems,
