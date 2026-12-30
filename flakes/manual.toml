@@ -263,11 +263,6 @@ repo = "arctis-chatmix.nix"
 
 [[sources]]
 type = "github"
-owner = "erencanucarr"
-repo = "flea.nix"
-
-[[sources]]
-type = "github"
 owner = "JuxGD"
 repo = "septabee-nix"
 
