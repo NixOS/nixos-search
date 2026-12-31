@@ -10,6 +10,7 @@ module Page.Packages exposing
     , ResultPackageHydraPath
     , ResultPackageLicense
     , ResultPackageMaintainer
+    , ResultPackagePastVersion
     , ResultPackageProblem
     , ResultPackageTeam
     , Screenshot
@@ -19,6 +20,7 @@ module Page.Packages exposing
     , makeRequest
     , makeRequestBody
     , packageIconFile
+    , pastVersionCommand
     , toggleProblemKind
     , update
     , view
@@ -135,6 +137,17 @@ type alias ResultItemSource =
     , depCount : Maybe Int
     , repologyRepos : Maybe Int
     , problems : List ResultPackageProblem
+    , pastVersions : List ResultPackagePastVersion
+    }
+
+
+{-| A version that the package had in the past, with the last known nixpkgs
+revision that has it.
+-}
+type alias ResultPackagePastVersion =
+    { version : String
+    , rev : String
+    , date : String
     }
 
 
@@ -572,6 +585,64 @@ viewProblem problem =
                     (\url -> li [] [ a [ href url ] [ text url ] ])
                     problem.urls
                 )
+        ]
+
+
+{-| A command that also works with revisions that have no `flake.nix`.
+-}
+pastVersionCommand : String -> String -> String
+pastVersionCommand attrName rev =
+    "nix-shell -I nixpkgs=https://github.com/NixOS/nixpkgs/archive/" ++ rev ++ ".tar.gz -p " ++ attrName
+
+
+viewPastVersions : String -> List ResultPackagePastVersion -> Html Msg
+viewPastVersions attrName pastVersions =
+    if List.isEmpty pastVersions then
+        text ""
+
+    else
+        Html.details [ class "package-past-versions" ]
+            [ Html.summary [] [ text ("Past versions (" ++ String.fromInt (List.length pastVersions) ++ ")") ]
+            , p [ class "alert alert-warning" ]
+                [ strong [] [ text "Unsupported:" ]
+                , text " nixpkgs does not maintain these versions. They can have security problems that will not be fixed. Use them only if you accept this risk."
+                ]
+            , div [ class "package-past-versions-list" ]
+                [ Html.table [ class "table table-condensed" ]
+                    [ Html.thead []
+                        [ Html.tr []
+                            [ Html.th [] [ text "Version" ]
+                            , Html.th [] [ text "Last seen" ]
+                            , Html.th [] [ text "Nixpkgs revision" ]
+                            , Html.th [] [ text "nix-shell command" ]
+                            ]
+                        ]
+                    , Html.tbody [] (List.map (viewPastVersion attrName) pastVersions)
+                    ]
+                ]
+            , p []
+                [ text "Source: "
+                , a [ href "https://github.com/fzakaria/nixpkgs-multiverse", target "_blank" ] [ text "nixpkgs-multiverse" ]
+                , text ", a third-party index of nixos-unstable."
+                ]
+            ]
+
+
+viewPastVersion : String -> ResultPackagePastVersion -> Html Msg
+viewPastVersion attrName { version, rev, date } =
+    let
+        command : String
+        command =
+            pastVersionCommand attrName rev
+    in
+    Html.tr []
+        [ Html.td [] [ text version ]
+        , Html.td [] [ text date ]
+        , Html.td []
+            [ a [ href ("https://github.com/NixOS/nixpkgs/tree/" ++ rev), target "_blank" ]
+                [ code [] [ text (String.left 12 rev) ] ]
+            ]
+        , Html.td [] [ Utils.copyButton CopyToClipboard "btn btn-mini" command command ]
         ]
 
 
@@ -1472,6 +1543,7 @@ viewResultItem saveData showIconMargin screenshotShown nixosChannels channel sho
                         viewNixosModules channel item.source.nixosModules
                     , optionsLink
                     , popularity
+                    , viewPastVersions item.source.attr_name item.source.pastVersions
                     ]
                 ]
 
@@ -2040,6 +2112,15 @@ decodeResultItemSource =
         |> Json.Decode.Pipeline.optional "package_dep_count" (Json.Decode.map Just Json.Decode.int) Nothing
         |> Json.Decode.Pipeline.optional "package_repology_repos" (Json.Decode.map Just Json.Decode.int) Nothing
         |> Json.Decode.Pipeline.optional "package_problems" (Json.Decode.list decodeResultPackageProblem) []
+        |> Json.Decode.Pipeline.optional "package_past_versions" (Json.Decode.list decodeResultPackagePastVersion) []
+
+
+decodeResultPackagePastVersion : Json.Decode.Decoder ResultPackagePastVersion
+decodeResultPackagePastVersion =
+    Json.Decode.map3 ResultPackagePastVersion
+        (Json.Decode.field "version" Json.Decode.string)
+        (Json.Decode.field "rev" Json.Decode.string)
+        (Json.Decode.field "date" Json.Decode.string)
 
 
 decodeResultPackageProblem : Json.Decode.Decoder ResultPackageProblem

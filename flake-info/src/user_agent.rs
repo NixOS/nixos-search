@@ -1,7 +1,7 @@
 //! The `User-Agent` every outbound HTTP client in flake-info identifies with.
 
-/// Sent to repology.org, the GitHub API and channels.nixos.org. Forks and
-/// one-off runs should override it rather than impersonate nixos-search.
+/// Sent to repology.org, the GitHub API, raw.githubusercontent.com and
+/// channels.nixos.org. Forks and one-off runs should override it rather than impersonate nixos-search.
 pub const DEFAULT_USER_AGENT: &str = "nixos-search (https://github.com/NixOS/nixos-search)";
 
 /// Resolve a caller-supplied override against the default.
