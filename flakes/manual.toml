@@ -794,6 +794,11 @@ owner = "zed-industries"
 repo = "zed"
 
 [[sources]]
+type = "github"
+owner = "ZiYyyun"
+repo = "embedded-toolchains.nix"
+
+[[sources]]
 type = "gitlab"
 owner = "nobodyinperson"
 repo = "yannix"
