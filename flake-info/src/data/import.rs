@@ -497,6 +497,7 @@ pub enum Team {
         members: Option<OneOrMany<Maintainer>>,
         scope: Option<String>,
         shortName: Option<String>,
+        #[serde(rename = "github")]
         githubTeams: Option<OneOrMany<String>>,
     },
     Simple(String),
