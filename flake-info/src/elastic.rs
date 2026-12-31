@@ -550,7 +550,9 @@ impl Elasticsearch {
             return Ok(false);
         }
 
-        let indices = response
+        // An error body is also a JSON object, so it would look like a miss.
+        let indices = check_response(response)
+            .await?
             .json::<HashMap<String, Value>>()
             .await
             .map_err(ElasticsearchError::InitIndexError)?;
@@ -779,6 +781,63 @@ arg_enum! {
         Abort,
         Ignore,
         Recreate,
+    }
+}
+
+/// Unlike `tests`, these do not need a running Elasticsearch.
+#[cfg(test)]
+mod alias_tests {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    use super::*;
+
+    /// Look up an alias on a server that answers one request with `status` and `body`.
+    async fn lookup(status: u16, body: &'static str) -> Result<bool, ElasticsearchError> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 {status} Status\r\n\
+                 content-type: application/json\r\n\
+                 content-length: {}\r\n\
+                 connection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let result = Elasticsearch::new(&url)
+            .unwrap()
+            .alias_points_at("latest", "index-1")
+            .await;
+        server.join().unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn alias_points_at_reads_the_alias() {
+        let body = r#"{"index-1":{"aliases":{"latest":{}}}}"#;
+        assert!(lookup(200, body).await.unwrap());
+
+        let body = r#"{"index-2":{"aliases":{"latest":{}}}}"#;
+        assert!(!lookup(200, body).await.unwrap());
+
+        let body = r#"{"error":"alias [latest] missing","status":404}"#;
+        assert!(!lookup(404, body).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn alias_points_at_propagates_temporary_errors() {
+        for status in [429, 503] {
+            let body = r#"{"error":{"type":"some_exception","reason":null},"status":503}"#;
+            assert!(lookup(status, body).await.is_err(), "status {status}");
+        }
     }
 }
 
