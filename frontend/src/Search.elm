@@ -449,7 +449,9 @@ ensureLoading nixosChannels model =
         }
 
     else
-        model
+        -- Without a request there is nothing to replace the results of an
+        -- earlier query, which may be from another channel.
+        { model | result = RemoteData.NotAsked, previousResult = Nothing }
 
 
 elementId : String -> Html.Attribute msg
