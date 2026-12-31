@@ -864,6 +864,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_convert_team_github() {
+        let team = serde_json::from_str::<import::Team>(
+            r#"{
+                "github": "podman",
+                "githubId": 3806184,
+                "members": [],
+                "scope": "Maintain Podman and CRI-O related packages and modules.",
+                "shortName": "podman"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(Team::from(team).githubTeams, ["podman"]);
+    }
+
+    #[test]
     fn test_convert_problems() {
         let problems = serde_json::from_str(
             r#"{
