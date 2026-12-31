@@ -263,11 +263,6 @@ repo = "arctis-chatmix.nix"
 
 [[sources]]
 type = "github"
-owner = "erencanucarr"
-repo = "flea.nix"
-
-[[sources]]
-type = "github"
 owner = "JuxGD"
 repo = "septabee-nix"
 
@@ -574,6 +569,11 @@ repo = "kalker"
 
 [[sources]]
 type = "github"
+owner = "Perseus333"
+repo = "ivanti-secure-access"
+
+[[sources]]
+type = "github"
 owner = "PrismLauncher"
 repo = "PrismLauncher"
 
@@ -762,6 +762,11 @@ repo = "gradient"
 type = "github"
 owner = "Wazzaps"
 repo = "fingerpaint"
+
+[[sources]]
+type = "github"
+owner = "wspyams"
+repo = "nixium"
 
 [[sources]]
 type = "github"
