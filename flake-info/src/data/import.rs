@@ -189,6 +189,9 @@ pub struct Package {
     /// document rather than in every package that names it.
     #[serde(default)]
     pub icons: HashMap<String, String>,
+    /// Theme icon file for the package heading when there are no desktop entries.
+    #[serde(skip)]
+    pub fallback_icon: Option<String>,
     /// The AppStream components the package ships, by their own identifiers.
     /// These name the application the way every other catalog names it, which
     /// is what lets a reader line a nixpkgs package up with the same

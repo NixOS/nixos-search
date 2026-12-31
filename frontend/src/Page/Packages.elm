@@ -18,6 +18,7 @@ module Page.Packages exposing
     , init
     , makeRequest
     , makeRequestBody
+    , packageIconFile
     , toggleProblemKind
     , update
     , view
@@ -127,6 +128,7 @@ type alias ResultItemSource =
     -- The file under `/icons` holding each entry's image, keyed by the name the
     -- entry's `icon` refers to.
     , desktopIcons : Dict String String
+    , packageIcon : Maybe String
 
     -- The screenshots the package's AppStream metainfo points at.
     , screenshots : List Screenshot
@@ -617,14 +619,21 @@ desktopIconFile saveData source entry =
             |> Maybe.andThen (\iconName -> Dict.get iconName source.desktopIcons)
 
 
-{-| The file holding the icon beside the attribute name of a package: that of
-its first displayed desktop entry with an icon.
+{-| Use the first displayed entry with an icon. Only packages with no entries
+at all can use a package icon, so hidden entries stay hidden.
 -}
 packageIconFile : Bool -> ResultItemSource -> Maybe String
 packageIconFile saveData source =
-    displayedDesktopEntries source
-        |> List.filterMap (desktopIconFile saveData source)
-        |> List.head
+    if saveData then
+        Nothing
+
+    else if List.isEmpty source.desktopEntries then
+        source.packageIcon
+
+    else
+        displayedDesktopEntries source
+            |> List.filterMap (desktopIconFile saveData source)
+            |> List.head
 
 
 {-| The id of the `<dialog>` that shows a screenshot. The page shows one at a
@@ -2026,6 +2035,7 @@ decodeResultItemSource =
         |> Json.Decode.Pipeline.optional "package_nixos_modules" (Json.Decode.list Json.Decode.string) []
         |> Json.Decode.Pipeline.optional "package_desktop_entries" (Json.Decode.list decodeDesktopEntry) []
         |> Json.Decode.Pipeline.optional "package_desktop_icons" (Json.Decode.dict Json.Decode.string) Dict.empty
+        |> Json.Decode.Pipeline.optional "package_icon" (Json.Decode.nullable Json.Decode.string) Nothing
         |> Json.Decode.Pipeline.optional "package_screenshots" (Json.Decode.list decodeScreenshot) []
         |> Json.Decode.Pipeline.optional "package_dep_count" (Json.Decode.map Just Json.Decode.int) Nothing
         |> Json.Decode.Pipeline.optional "package_repology_repos" (Json.Decode.map Just Json.Decode.int) Nothing

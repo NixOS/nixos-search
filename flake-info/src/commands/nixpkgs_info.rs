@@ -115,6 +115,23 @@ impl IconTheme {
         found
     }
 
+    /// Verify each mapping against a visible desktop entry's Icon and a Papirus asset.
+    /// nixpkgs' xed is an instruction decoder, while Papirus' xed is a text editor.
+    fn package_icon(&mut self, attribute: &str, entries: &[DesktopEntry]) -> Option<PathBuf> {
+        if !entries.is_empty() {
+            return None;
+        }
+        let icon = match attribute {
+            "gitkraken" => "gitkraken",
+            "obsidian" => "obsidian",
+            "postman" => "postman",
+            "steam" => "steam",
+            "zotero" => "zotero",
+            _ => return None,
+        };
+        self.lookup(icon)
+    }
+
     /// Adds an icon per entry that names one the package itself did not supply.
     fn fill(&mut self, entries: &[DesktopEntry], icons: &mut HashMap<String, PathBuf>) {
         for entry in entries {
@@ -360,6 +377,9 @@ pub fn get_nixpkgs_info(
             }
             if let Some(theme) = icon_theme.as_mut() {
                 theme.fill(&package.desktop_entries, &mut icon_sources);
+                package.fallback_icon = theme
+                    .package_icon(&attribute, &package.desktop_entries)
+                    .and_then(|path| icon_store.file_for(path));
             }
             package.icons = icon_store.intern(icon_sources);
             // A screenshot now names the file that carries the image, rather
@@ -880,6 +900,33 @@ mod tests {
         assert_eq!(merged["abaddon"].screenshots.len(), 1);
         // A dot is only a system separator when what follows it is a system.
         assert!(merged.contains_key("python3Packages.foo"));
+    }
+
+    #[test]
+    fn test_package_icon_without_desktop_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = dir.path().join("64x64/apps");
+        std::fs::create_dir_all(&apps).unwrap();
+        let mut empty_theme = IconTheme::new(dir.path().join("empty"));
+        let mut theme = IconTheme::new(dir.path().to_owned());
+        for name in ["gitkraken", "obsidian", "postman", "steam", "zotero"] {
+            assert_eq!(empty_theme.package_icon(name, &[]), None);
+            let path = apps.join(format!("{name}.svg"));
+            std::fs::write(&path, b"<svg/>").unwrap();
+            assert_eq!(theme.package_icon(name, &[]), Some(path));
+
+            for no_display in [false, true] {
+                let entry = DesktopEntry {
+                    no_display,
+                    ..Default::default()
+                };
+                assert_eq!(theme.package_icon(name, &[entry]), None);
+            }
+        }
+        for attribute in ["xed", "Steam", "games.steam", "steam-unwrapped"] {
+            std::fs::write(apps.join(format!("{attribute}.svg")), b"<svg/>").unwrap();
+            assert_eq!(theme.package_icon(attribute, &[]), None);
+        }
     }
 
     #[test]
