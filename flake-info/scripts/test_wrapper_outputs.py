@@ -15,7 +15,8 @@ class WrapperOutputsTest(unittest.TestCase):
         arm = "aarch64-linux"
         paths = [["group", "app"], ["other"]]
 
-        def fake_nix(command: list[str]) -> str:
+        def fake_nix(command: list[str], *, optional: bool = False) -> str:
+            self.assertFalse(optional)
             if "result" in command:
                 return json.dumps({"paths": paths})
             if command[0] == "nix-env":
