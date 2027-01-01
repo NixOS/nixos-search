@@ -311,6 +311,7 @@ class Package(TypedDict):
     """One attribute path's result: see the module docstring for `status`."""
 
     status: str
+    fallbackIcon: NotRequired[str]
     desktopEntries: list[dict[str, Any]]
     icons: dict[str, str]
     componentIds: list[str]
@@ -363,15 +364,9 @@ class CaseSensitiveParser(configparser.ConfigParser):
         return optionstr
 
 
-def parse_desktop_file(text: str) -> DesktopEntry | None:
-    """Extract the indexable fields of a `.desktop` file's main section.
-
-    Mirrors the schema `pkgs/top-level/desktop-entries.nix` emits. `strict=False`
-    tolerates the duplicate keys and repeated sections that occur in the wild.
-    Every locale the file carries is kept; trimming them is the consumer's call.
-    """
+def desktop_section(text: str, *, strict: bool) -> configparser.SectionProxy | None:
     parser = CaseSensitiveParser(
-        strict=False,
+        strict=strict,
         interpolation=None,
         delimiters=("=",),
         comment_prefixes=("#",),
@@ -380,9 +375,38 @@ def parse_desktop_file(text: str) -> DesktopEntry | None:
         parser.read_string(text)
     except configparser.Error:
         return None
-    if not parser.has_section("Desktop Entry"):
+    if not parser.has_section("Desktop Entry") or (strict and parser.defaults()):
         return None
-    section = parser["Desktop Entry"]
+    return parser["Desktop Entry"]
+
+
+def declared_icon(text: str) -> str | None:
+    """Only a visible launcher can supply a package's theme icon."""
+    section = desktop_section(text, strict=True)
+    if (
+        not section
+        or section.get("Type") != "Application"
+        or not section.get("Name")
+        or not (section.get("Exec") or section.get("DBusActivatable") == "true")
+        or section.get("Hidden", "false") != "false"
+        or section.get("NoDisplay", "false") != "false"
+        or any(key in section for key in ("TryExec", "OnlyShowIn", "NotShowIn"))
+    ):
+        return None
+    icon = section.get("Icon", "")
+    return icon if re.fullmatch(r"[\w+.-]+", icon) and icon not in (".", "..") else None
+
+
+def parse_desktop_file(text: str) -> DesktopEntry | None:
+    """Extract the indexable fields of a `.desktop` file's main section.
+
+    Mirrors the schema `pkgs/top-level/desktop-entries.nix` emits. `strict=False`
+    tolerates the duplicate keys and repeated sections that occur in the wild.
+    Every locale the file carries is kept; trimming them is the consumer's call.
+    """
+    section = desktop_section(text, strict=False)
+    if section is None:
+        return None
 
     localized: dict[str, dict[str, str | list[str]]] = {}
     for key in section:
@@ -699,19 +723,20 @@ def find_nixpkgs() -> str:
     return found
 
 
-def run_nix(command: list[str]) -> str:
-    """The stdout of a Nix `command`. On failure, exits with its stderr shown."""
+def run_nix(command: list[str], *, optional: bool = False) -> str:
+    """The stdout of a Nix command. Only optional metadata can be skipped."""
     done = subprocess.run(command, capture_output=True, text=True)
     if done.returncode != 0:
+        if optional:
+            log("warning: failed to evaluate desktop declarations, skipping batch")
+            return "{}"
         sys.stderr.write(done.stderr)
         raise SystemExit(f"`{command[0]}` failed with exit code {done.returncode}")
     return done.stdout
 
 
-# Hydra's release jobs omit wrappers with meta.hydraPlatforms = [], even
-# when another build has already put the wrapper in the binary cache.
-WRAPPER_OUTPUTS = """
-{ nixpkgs, paths, system }:
+EVAL_PACKAGES = """
+{ nixpkgs, paths, system, select }:
 let
   pkgs = import (builtins.toPath nixpkgs) {
     inherit system;
@@ -721,14 +746,9 @@ let
   lookup = path:
     let
       pkg = lib.attrByPath path null pkgs;
-      outputs =
-        if pkg != null && (pkg.meta.hydraPlatforms or null) == []
-          && (pkg.meta.mainProgram or null) != null
-          && lib.meta.availableOn pkgs.stdenv.hostPlatform pkg
-        then map (output: (builtins.getAttr output pkg).outPath) pkg.outputs
-        else [];
-      result = builtins.tryEval (builtins.deepSeq outputs outputs);
-    in if result.success && result.value != [] then [{
+      value = if builtins.isAttrs pkg then select pkgs pkg else null;
+      result = builtins.tryEval (builtins.deepSeq value value);
+    in if result.success && result.value != null then [{
       name = lib.concatStringsSep "." (path ++ [system]);
       value = result.value;
     }] else [];
@@ -736,11 +756,45 @@ in builtins.listToAttrs (lib.concatMap lookup (lib.importJSON (builtins.toPath p
 """
 
 
-def wrapper_outpaths(
-    nixpkgs: str, paths: list[list[str]], system: str, chunk_size: int
-) -> list[str]:
-    """Evaluate missing programs in bounded batches without building any output."""
-    lines: list[str] = []
+# Hydra's release jobs omit wrappers with meta.hydraPlatforms = [], even
+# when another build has already put the wrapper in the binary cache.
+WRAPPER_OUTPUTS = """
+pkgs: pkg:
+  if (pkg.meta.hydraPlatforms or null) == []
+    && (pkg.meta.mainProgram or null) != null
+    && pkgs.lib.meta.availableOn pkgs.stdenv.hostPlatform pkg
+  then map (output: (builtins.getAttr output pkg).outPath) pkg.outputs
+  else null
+"""
+
+# desktopItems relies on a post-install hook that custom build commands bypass.
+DESKTOP_TEXT = """
+pkgs: pkg:
+let
+  items = pkg.desktopItems or [];
+  single = pkg.desktopItem or null;
+  # Comparing every derivation directly forces unrelated input outPaths.
+  isCopyHook = input: (input.name or null) == pkgs.copyDesktopItems.name;
+  item =
+    if !builtins.isList items then null
+    else if items == [] then single
+    else if builtins.length items == 1 && single == null
+      && !(pkg ? buildCommand || pkg ? buildCommandPath)
+      && builtins.elem (pkg.dontInstall or false) [false ""]
+      && builtins.elem (pkg.dontCopyDesktopItems or false) [false 0 "0" ""]
+      && builtins.any isCopyHook (pkg.nativeBuildInputs or [])
+    then builtins.head items
+    else null;
+  text = if builtins.isAttrs item then item.text or null else null;
+in if builtins.isString text then builtins.unsafeDiscardStringContext text else null
+"""
+
+
+def eval_packages(
+    nixpkgs: str, paths: list[list[str]], system: str, chunk_size: int, *, desktop: bool = False
+) -> Iterator[tuple[str, Any]]:
+    """Evaluate selected metadata in bounded batches without building any output."""
+    options = ["--option", "allow-import-from-derivation", "false"] if desktop else []
     with tempfile.TemporaryDirectory() as tmp:
         batch = pathlib.Path(tmp) / "paths.json"
         for start in range(0, len(paths), chunk_size):
@@ -752,7 +806,11 @@ def wrapper_outpaths(
                     "--strict",
                     "--json",
                     "--expr",
-                    WRAPPER_OUTPUTS,
+                    EVAL_PACKAGES,
+                    *options,
+                    "--arg",
+                    "select",
+                    DESKTOP_TEXT if desktop else WRAPPER_OUTPUTS,
                     "--argstr",
                     "nixpkgs",
                     str(pathlib.Path(nixpkgs).resolve()),
@@ -762,11 +820,25 @@ def wrapper_outpaths(
                     "--argstr",
                     "system",
                     system,
-                ]
+                ],
+                optional=desktop,
             )
-            for name, outputs in json.loads(raw).items():
-                lines.append(f"{name} {' '.join(outputs)}\n")
-    return lines
+            yield from json.loads(raw).items()
+
+
+def add_declared_icons(
+    packages: dict[str, Package], nixpkgs: str, systems: str, chunk_size: int
+) -> None:
+    """A cache miss leaves room for a hint. A built package without entries does not."""
+    for system in map(str.strip, systems.split(",")):
+        paths = [
+            name.removesuffix(f".{system}").split(".")
+            for name, package in packages.items()
+            if package["status"] == "not-built" and name.endswith(f".{system}")
+        ]
+        for name, text in eval_packages(nixpkgs, paths, system, chunk_size, desktop=True):
+            if icon := declared_icon(text):
+                packages[name]["fallbackIcon"] = icon
 
 
 def eval_outpaths(nixpkgs: str, systems: str, chunk_size: int) -> str:
@@ -835,7 +907,11 @@ def eval_outpaths(nixpkgs: str, systems: str, chunk_size: int) -> str:
         missing = [
             path for path in pre_eval_result["paths"] if ".".join([*path, system]) not in present
         ]
-        extra = wrapper_outpaths(nixpkgs, missing, system, chunk_size)
+        extra = [
+            f"{name} {' '.join(paths)}\n"
+            for name, paths in eval_packages(nixpkgs, missing, system, chunk_size)
+            if paths
+        ]
         log(f"found {len(extra)} additional programs for {system}")
         outputs.extend(extra)
     return "".join(outputs)
@@ -1503,8 +1579,9 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    nixpkgs = None if args.outpaths is not None else args.nixpkgs or find_nixpkgs()
     outpaths = read_outpaths(
-        args.outpaths, args.nixpkgs, args.store_dir, args.eval_systems, args.eval_chunk_size
+        args.outpaths, nixpkgs, args.store_dir, args.eval_systems, args.eval_chunk_size
     )
     if args.attrs:
         wanted = set(args.attrs)
@@ -1629,6 +1706,9 @@ def main() -> None:
             "componentIds": component_ids,
             "screenshots": screenshots,
         }
+
+    if nixpkgs:
+        add_declared_icons(packages, nixpkgs, args.eval_systems, args.eval_chunk_size)
 
     if fallbacks:
         fetched = run_pool(

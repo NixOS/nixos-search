@@ -30,6 +30,9 @@ struct DesktopIndex {
 struct DesktopIndexPackage {
     #[serde(rename = "desktopEntries", default)]
     desktop_entries: Vec<DesktopEntry>,
+    /// A declared theme name, never evidence that the package ships an entry.
+    #[serde(rename = "fallbackIcon")]
+    fallback_icon: Option<String>,
     /// Which file in the scanner's `--icon-dir` serves each icon name the
     /// entries refer to. The images are files beside the index rather than
     /// bytes inside it, so that directory has to be passed here too --
@@ -83,6 +86,8 @@ struct IconTheme {
     /// Icon names repeat heavily across packages, and a miss is as worth
     /// remembering as a hit: it is up to eight failed lookups.
     seen: HashMap<String, Option<PathBuf>>,
+    /// A theme alias can point to an unrelated app, so declarations skip it.
+    declared_seen: HashMap<String, Option<PathBuf>>,
 }
 
 impl IconTheme {
@@ -90,18 +95,25 @@ impl IconTheme {
         IconTheme {
             root,
             seen: HashMap::new(),
+            declared_seen: HashMap::new(),
         }
     }
 
-    fn lookup(&mut self, icon: &str) -> Option<PathBuf> {
+    fn lookup(&mut self, icon: &str, allow_aliases: bool) -> Option<PathBuf> {
         // An icon given as an absolute path names a store path that this
         // process has no reason to have, and is not a theme name either.
         if icon.contains('/') || icon.is_empty() {
             return None;
         }
-        if let Some(cached) = self.seen.get(icon) {
+        let cache = if allow_aliases {
+            &mut self.seen
+        } else {
+            &mut self.declared_seen
+        };
+        if let Some(cached) = cache.get(icon) {
             return cached.clone();
         }
+        let root = &self.root;
         let found = ICON_THEME_DIRS
             .iter()
             .flat_map(|dir| {
@@ -109,27 +121,34 @@ impl IconTheme {
                     .iter()
                     .map(move |extension| (dir, extension))
             })
-            .map(|(dir, extension)| self.root.join(dir).join(format!("{icon}.{extension}")))
-            .find(|path| path.is_file());
-        self.seen.insert(icon.to_owned(), found.clone());
+            .map(|(dir, extension)| root.join(dir).join(format!("{icon}.{extension}")))
+            .find(|path| {
+                if allow_aliases {
+                    path.is_file()
+                } else {
+                    path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+                }
+            });
+        cache.insert(icon.to_owned(), found.clone());
         found
     }
 
-    /// Verify each mapping against a visible desktop entry's Icon and a Papirus asset.
-    /// nixpkgs' xed is an instruction decoder, while Papirus' xed is a text editor.
-    fn package_icon(&mut self, attribute: &str, entries: &[DesktopEntry]) -> Option<PathBuf> {
+    fn package_icon(
+        &mut self,
+        attribute: &str,
+        entries: &[DesktopEntry],
+        declared: Option<&str>,
+    ) -> Option<PathBuf> {
         if !entries.is_empty() {
             return None;
         }
-        let icon = match attribute {
-            "gitkraken" => "gitkraken",
-            "obsidian" => "obsidian",
-            "postman" => "postman",
-            "steam" => "steam",
-            "zotero" => "zotero",
-            _ => return None,
-        };
-        self.lookup(icon)
+        // Steam has no desktop declaration. Other attribute names need not
+        // identify the same application in the theme (e.g. xed).
+        if attribute == "steam" {
+            self.lookup("steam", true)
+        } else {
+            self.lookup(declared?, false)
+        }
     }
 
     /// Adds an icon per entry that names one the package itself did not supply.
@@ -141,7 +160,7 @@ impl IconTheme {
             if icons.contains_key(icon) {
                 continue;
             }
-            if let Some(path) = self.lookup(icon) {
+            if let Some(path) = self.lookup(icon, true) {
                 icons.insert(icon.to_owned(), path);
             }
         }
@@ -357,7 +376,9 @@ pub fn get_nixpkgs_info(
             // Where each of this package's icons is to be read from: a file the
             // scanner wrote, or failing that one the icon theme supplies.
             let mut icon_sources: HashMap<String, PathBuf> = HashMap::new();
+            let mut declared = None;
             if let Some(indexed) = desktop_index.remove(&attribute) {
+                declared = indexed.fallback_icon;
                 // The scanner reads the entries a package actually ships, so it
                 // also covers the ones nixpkgs takes verbatim from upstream and
                 // evaluation therefore cannot see. Where it found nothing, keep
@@ -377,9 +398,11 @@ pub fn get_nixpkgs_info(
             }
             if let Some(theme) = icon_theme.as_mut() {
                 theme.fill(&package.desktop_entries, &mut icon_sources);
-                package.fallback_icon = theme
-                    .package_icon(&attribute, &package.desktop_entries)
-                    .and_then(|path| icon_store.file_for(path));
+                if icon_sources.is_empty() {
+                    package.fallback_icon = theme
+                        .package_icon(&attribute, &package.desktop_entries, declared.as_deref())
+                        .and_then(|path| icon_store.file_for(path));
+                }
             }
             package.icons = icon_store.intern(icon_sources);
             // A screenshot now names the file that carries the image, rather
@@ -536,6 +559,13 @@ fn merge_desktop_index(index: DesktopIndex) -> HashMap<String, DesktopIndexPacka
         let merged = packages
             .entry(strip_system(&attribute).to_owned())
             .or_default();
+        if let Some(icon) = package.fallback_icon {
+            // Conflicting declarations across systems leave no usable name.
+            let name = merged.fallback_icon.get_or_insert_with(|| icon.clone());
+            if *name != icon {
+                name.clear();
+            }
+        }
         if merged.desktop_entries.is_empty() {
             merged.desktop_entries = package.desktop_entries;
             // The icons name the entries' icons, so they travel with them.
@@ -881,14 +911,20 @@ mod tests {
                     "status": "no-entries",
                     "desktopEntries": [],
                     "icons": {}
-                }
+                },
+                "app.x86_64-linux": { "fallbackIcon": "org.example.App" }
             }
         }
         "#;
 
         let merged = merge_desktop_index(serde_json::from_str(json).unwrap());
 
-        assert_eq!(merged.len(), 2);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(
+            merged["app"].fallback_icon.as_deref(),
+            Some("org.example.App")
+        );
+        assert!(merged["app"].desktop_entries.is_empty());
         assert_eq!(merged["abaddon"].desktop_entries.len(), 1);
         assert_eq!(
             merged["abaddon"].icons["abaddon"],
@@ -909,24 +945,66 @@ mod tests {
         std::fs::create_dir_all(&apps).unwrap();
         let mut empty_theme = IconTheme::new(dir.path().join("empty"));
         let mut theme = IconTheme::new(dir.path().to_owned());
-        for name in ["gitkraken", "obsidian", "postman", "steam", "zotero"] {
-            assert_eq!(empty_theme.package_icon(name, &[]), None);
-            let path = apps.join(format!("{name}.svg"));
+        for (name, declared) in [("app", Some("org.example.App")), ("steam", None)] {
+            assert_eq!(empty_theme.package_icon(name, &[], declared), None);
+            let path = apps.join(format!("{}.svg", declared.unwrap_or(name)));
             std::fs::write(&path, b"<svg/>").unwrap();
-            assert_eq!(theme.package_icon(name, &[]), Some(path));
+            assert_eq!(theme.package_icon(name, &[], declared), Some(path));
 
             for no_display in [false, true] {
                 let entry = DesktopEntry {
                     no_display,
                     ..Default::default()
                 };
-                assert_eq!(theme.package_icon(name, &[entry]), None);
+                assert_eq!(theme.package_icon(name, &[entry], declared), None);
             }
         }
-        for attribute in ["xed", "Steam", "games.steam", "steam-unwrapped"] {
+        for attribute in [
+            "gitkraken",
+            "obsidian",
+            "postman",
+            "zotero",
+            "xed",
+            "Steam",
+            "games.steam",
+            "steam-unwrapped",
+        ] {
             std::fs::write(apps.join(format!("{attribute}.svg")), b"<svg/>").unwrap();
-            assert_eq!(theme.package_icon(attribute, &[]), None);
+            assert_eq!(theme.package_icon(attribute, &[], None), None);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_declared_icons_skip_file_aliases() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let apps = root.join("scalable/apps");
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::write(apps.join("other.svg"), b"<svg/>").unwrap();
+        for name in ["alias", "app"] {
+            symlink("other.svg", apps.join(format!("{name}.svg"))).unwrap();
+        }
+        std::fs::create_dir_all(root.join("64x64/apps")).unwrap();
+        std::fs::write(root.join("64x64/apps/app.svg"), b"<svg/>").unwrap();
+        symlink("64x64", root.join("128x128")).unwrap();
+
+        let mut theme = IconTheme::new(root.to_owned());
+        assert_eq!(theme.package_icon("a", &[], Some("alias")), None);
+        let entries = ["alias", "app"].map(|name| DesktopEntry {
+            icon: Some(name.to_owned()),
+            ..Default::default()
+        });
+        let mut icons = HashMap::new();
+        theme.fill(&entries, &mut icons);
+        assert_eq!(icons["alias"], apps.join("alias.svg"));
+        assert_eq!(icons["app"], apps.join("app.svg"));
+        assert_eq!(
+            theme.package_icon("b", &[], Some("app")),
+            Some(root.join("128x128/apps/app.svg"))
+        );
     }
 
     #[test]
