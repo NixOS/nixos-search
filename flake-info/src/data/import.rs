@@ -71,6 +71,17 @@ pub struct NixOption {
 
     /// If defined in a flake, contains defining flake and optionally a module
     pub flake: Option<ModulePath>,
+
+    /// Maintainers of the module. Only entries for a module as a whole, such as
+    /// `services.foo`, have this and the fields below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintainers: Option<Flatten<Maintainer>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teams: Option<Flatten<Team>>,
+    /// Page of the chapter about the module below
+    /// `https://docs.nixos.org/nixos/services/`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

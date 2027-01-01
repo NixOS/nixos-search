@@ -339,6 +339,14 @@ pub enum Derivation {
         option_example: Option<DocValue>,
 
         option_flake: Option<ModulePath>,
+
+        // Only entries for a module as a whole have the fields below.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        option_maintainers: Vec<Maintainer>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        option_teams: Vec<Team>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        option_manual_id: Option<String>,
     },
     #[serde(rename = "home-manager-option")]
     HomeManagerOption {
@@ -716,7 +724,9 @@ impl TryFrom<import::NixOption> for Derivation {
             default,
             example,
             flake,
-            ..
+            maintainers,
+            teams,
+            manual_id,
         }: import::NixOption,
     ) -> Result<Self, Self::Error> {
         Ok(Derivation::Option {
@@ -727,6 +737,17 @@ impl TryFrom<import::NixOption> for Derivation {
             option_example: example,
             option_flake: flake,
             option_type,
+            option_maintainers: maintainers
+                .map_or_else(Vec::new, Flatten::flatten)
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            option_teams: teams
+                .map_or_else(Vec::new, Flatten::flatten)
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            option_manual_id: manual_id,
         })
     }
 }
@@ -978,6 +999,33 @@ mod tests {
         let option: Derivation = option.try_into().unwrap();
 
         println!("{}", serde_json::to_string_pretty(&option).unwrap());
+    }
+
+    #[test]
+    fn test_module_entry() {
+        let option: NixOption = serde_json::from_str(
+            r#"
+        {
+            "declarations": ["nixos/modules/services/web-apps/foo.nix"],
+            "description": "Foo serves.",
+            "entry_type": "option",
+            "loc": ["services", "foo"],
+            "name": "services.foo",
+            "maintainers": [{"name": "Jane", "github": "jane", "email": "jane@example.com"}],
+            "teams": [{"shortName": "Foo", "scope": null, "github": "foo-team"}],
+            "manual_id": "foo"
+        }"#,
+        )
+        .unwrap();
+        let option: Derivation = option.try_into().unwrap();
+        let option = serde_json::to_value(&option).unwrap();
+
+        assert_eq!(option["type"], "option");
+        assert_eq!(option["option_type"], serde_json::Value::Null);
+        assert_eq!(option["option_manual_id"], "foo");
+        assert_eq!(option["option_maintainers"][0]["github"], "jane");
+        assert_eq!(option["option_teams"][0]["shortName"], "Foo");
+        assert_eq!(option["option_teams"][0]["githubTeams"][0], "foo-team");
     }
 
     #[test]
