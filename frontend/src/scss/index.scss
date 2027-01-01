@@ -685,6 +685,10 @@ fieldset.channel-radios {
                 display: grid;
                 grid-template-columns: auto auto;
 
+                @media (max-width: 480px) {
+                  grid-template-columns: 100%;
+                }
+
                 // Keep each link at the minimum target size for touch.
                 li > a {
                   display: inline-block;
@@ -698,9 +702,27 @@ fieldset.channel-radios {
                   &:hover {
                     background-color: var(--hovered-item-background);
                   }
+                }
 
-                  .mail-all-maintainers {
-                    display: block;
+                .maintainer-actions:not(:empty) {
+                  margin-top: 1em;
+                  display: flex;
+                  flex-wrap: wrap;
+                  align-items: center;
+                  gap: 0.5em 1.5em;
+
+                  button {
+                    border-color: currentColor;
+                  }
+
+                  a {
+                    color: var(--text-color);
+                    text-decoration: underline;
+                    line-height: 24px;
+                  }
+
+                  :focus-visible {
+                    @include outline-visible;
                   }
                 }
               }
@@ -1378,7 +1400,7 @@ sort-select-wrapper select {
     white-space: nowrap;
   }
 
-  a {
+  li a {
     display: inline-block;
     text-overflow: ellipsis;
     text-wrap: nowrap;

@@ -28,6 +28,7 @@ module Page.Packages exposing
 
 import Browser.Dom
 import Browser.Navigation
+import Components.Button exposing (viewButton)
 import Dict exposing (Dict)
 import Html
     exposing
@@ -1197,15 +1198,24 @@ viewResultItem saveData showIconMargin screenshotShown nixosChannels channel sho
             in
             li (class "maintainer-list-item" :: onClickAttr) (nameHtml :: githubHtml ++ emailHtml)
 
-        linkAllMaintainers maintainers =
+        maintainerActions maintainers =
             let
-                ghHandles =
+                handles =
                     List.filterMap (\m -> Maybe.map (String.append "@") m.github) maintainers
+
+                emails =
+                    List.filterMap .email maintainers
             in
-            optionals (not (List.isEmpty ghHandles))
-                [ li [ class "maintainer-list-item", onClick (CopyToClipboard (String.join " " ghHandles)) ]
-                    [ text "Copy all maintainers' GitHub handles" ]
-                ]
+            div [ class "maintainer-actions" ]
+                (optionals (not (List.isEmpty handles))
+                    [ viewButton [ onClick (CopyToClipboard (String.join " " handles)) ]
+                        [ Utils.basicTextIcon Icons.content_copy "Copy GitHub handles" ]
+                    ]
+                    ++ optionals (List.length emails > 1)
+                        [ a [ href ("mailto:" ++ String.join "," emails) ]
+                            [ Utils.basicTextIcon Icons.mail_outline "Mail to all maintainers" ]
+                        ]
+                )
 
         showTeam team =
             let
@@ -1235,19 +1245,6 @@ viewResultItem saveData showIconMargin screenshotShown nixosChannels channel sho
                             :: List.concatMap showTeamEntry githubTeams
                             ++ scope
 
-        mailtoAllMaintainers maintainers =
-            let
-                maintainerMails =
-                    List.filterMap (\m -> m.email) maintainers
-            in
-            optionals (List.length maintainerMails > 1)
-                [ li [ class "maintainer-list-item" ]
-                    [ a
-                        [ class "mail-all-maintainers", href ("mailto:" ++ String.join "," maintainerMails) ]
-                        [ text "✉️ Mail to all maintainers" ]
-                    ]
-                ]
-
         showPlatform platform =
             case List.Extra.find (\x -> x.id == channel) nixosChannels of
                 Just channelDetails ->
@@ -1268,11 +1265,8 @@ viewResultItem saveData showIconMargin screenshotShown nixosChannels channel sho
                         p [] [ text "This package has no maintainers. If you find it useful, please consider becoming a maintainer!" ]
 
                       else
-                        ul []
-                            (List.map showMaintainer item.source.maintainers
-                                ++ mailtoAllMaintainers item.source.maintainers
-                                ++ linkAllMaintainers item.source.maintainers
-                            )
+                        ul [] (List.map showMaintainer item.source.maintainers)
+                    , maintainerActions item.source.maintainers
                     ]
                 , div []
                     (optionals (not (List.isEmpty item.source.teams))
