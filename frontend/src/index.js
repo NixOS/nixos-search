@@ -208,7 +208,8 @@ document.addEventListener("keydown", (event) => {
     }
 
     if (event.key === "Enter") {
-        if (!selectedResultId) {
+        // Let the focused maintainer action handle Enter even after j/k.
+        if (!selectedResultId || event.target.closest(".maintainer-actions")) {
             return;
         }
         const current = document.getElementById(selectedResultId);
