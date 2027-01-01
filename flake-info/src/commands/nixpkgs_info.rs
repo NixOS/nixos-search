@@ -133,8 +133,6 @@ impl IconTheme {
         found
     }
 
-    /// Verify each mapping against a visible desktop entry's Icon and a Papirus asset.
-    /// nixpkgs' xed is an instruction decoder, while Papirus' xed is a text editor.
     fn package_icon(
         &mut self,
         attribute: &str,
@@ -144,15 +142,13 @@ impl IconTheme {
         if !entries.is_empty() {
             return None;
         }
-        let icon = match attribute {
-            "gitkraken" => "gitkraken",
-            "obsidian" => "obsidian",
-            "postman" => "postman",
-            "steam" => "steam",
-            "zotero" => "zotero",
-            _ => return self.lookup(declared?, false),
-        };
-        self.lookup(icon, true)
+        // Steam has no desktop declaration. Other attribute names need not
+        // identify the same application in the theme (e.g. xed).
+        if attribute == "steam" {
+            self.lookup("steam", true)
+        } else {
+            self.lookup(declared?, false)
+        }
     }
 
     /// Adds an icon per entry that names one the package itself did not supply.
@@ -949,14 +945,7 @@ mod tests {
         std::fs::create_dir_all(&apps).unwrap();
         let mut empty_theme = IconTheme::new(dir.path().join("empty"));
         let mut theme = IconTheme::new(dir.path().to_owned());
-        for (name, declared) in [
-            ("app", Some("org.example.App")),
-            ("gitkraken", None),
-            ("obsidian", None),
-            ("postman", None),
-            ("steam", None),
-            ("zotero", None),
-        ] {
+        for (name, declared) in [("app", Some("org.example.App")), ("steam", None)] {
             assert_eq!(empty_theme.package_icon(name, &[], declared), None);
             let path = apps.join(format!("{}.svg", declared.unwrap_or(name)));
             std::fs::write(&path, b"<svg/>").unwrap();
@@ -970,7 +959,16 @@ mod tests {
                 assert_eq!(theme.package_icon(name, &[entry], declared), None);
             }
         }
-        for attribute in ["xed", "Steam", "games.steam", "steam-unwrapped"] {
+        for attribute in [
+            "gitkraken",
+            "obsidian",
+            "postman",
+            "zotero",
+            "xed",
+            "Steam",
+            "games.steam",
+            "steam-unwrapped",
+        ] {
             std::fs::write(apps.join(format!("{attribute}.svg")), b"<svg/>").unwrap();
             assert_eq!(theme.package_icon(attribute, &[], None), None);
         }
