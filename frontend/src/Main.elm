@@ -166,6 +166,11 @@ type alias Model =
     -- The number of documents of each type, for each channel. One request
     -- gets the counts of all channels, the first time that a page needs them.
     , docCounts : RemoteData.WebData (Dict String (Dict String Int))
+
+    -- The URL of the last search, to tell its replies from the replies to an
+    -- earlier one. The `query` of the page follows the input field, thus it
+    -- can already be different.
+    , searchUrl : String
     }
 
 
@@ -227,6 +232,7 @@ init flags url navKey =
             , isPrideMonth = flags.isPrideMonth
             , preferStatic = not flags.saveData
             , docCounts = NotAsked
+            , searchUrl = ""
             }
     in
     changeRouteTo model url
@@ -243,6 +249,7 @@ type Msg
     | PackagesMsg Page.Packages.Msg
     | OptionsMsg Page.Options.Msg
     | FlakesMsg Page.Flakes.Msg
+    | SearchReply String Msg
     | CtrlKRegistered
     | SearchFocusResult
     | ToggleTheme
@@ -329,9 +336,36 @@ pageChannel page =
             Nothing
 
 
+{-| The URL of the search on the page, without the result that is open.
+-}
+pageSearchUrl : Page -> String
+pageSearchUrl page =
+    case page of
+        Packages pageModel ->
+            Search.createUrl Route.Packages { pageModel | show = Nothing }
+
+        Options pageModel ->
+            Search.createUrl Route.Options { pageModel | show = Nothing }
+
+        Flakes (OptionModel pageModel) ->
+            Search.createUrl Route.Flakes { pageModel | show = Nothing }
+
+        Flakes (PackagesModel pageModel) ->
+            Search.createUrl Route.Flakes { pageModel | show = Nothing }
+
+        _ ->
+            ""
+
+
 attemptQuery : ( Model, Cmd Msg ) -> ( Model, Cmd Msg )
-attemptQuery (( model, _ ) as pair) =
+attemptQuery ( currentModel, currentCmd ) =
     let
+        model =
+            { currentModel | searchUrl = pageSearchUrl currentModel.page }
+
+        pair =
+            ( model, currentCmd )
+
         -- We intentially throw away Cmd
         -- because we don't want to perform any effects
         -- in this cases where route itself doesn't change
@@ -343,7 +377,7 @@ attemptQuery (( model, _ ) as pair) =
                 (\cmd ->
                     Cmd.batch
                         [ cmd
-                        , Cmd.map msg <|
+                        , Cmd.map (msg >> SearchReply model.searchUrl) <|
                             makeRequest
                                 model.elasticsearch
                                 model.nixosChannels
@@ -372,7 +406,7 @@ attemptQuery (( model, _ ) as pair) =
                     (\cmd ->
                         Cmd.batch
                             [ cmd
-                            , Cmd.map OptionsMsg <|
+                            , Cmd.map (OptionsMsg >> SearchReply model.searchUrl) <|
                                 makeOptionsRequest model.elasticsearch model.nixosChannels searchModel
                             ]
                     )
@@ -593,6 +627,14 @@ update msg model =
         ( FlakesMsg subMsg, Flakes subModel ) ->
             Page.Flakes.update model.navKey subMsg subModel model.nixosChannels
                 |> updateWith Flakes FlakesMsg model
+
+        ( SearchReply searchUrl reply, _ ) ->
+            if searchUrl == model.searchUrl then
+                update reply model
+
+            else
+                -- Disregard the reply to an earlier search.
+                ( model, Cmd.none )
 
         ( CtrlKRegistered, _ ) ->
             ( model, Browser.Dom.focus "search-query-input" |> Task.attempt (\_ -> SearchFocusResult) )

@@ -15,6 +15,7 @@ module Search exposing
     , SearchResult
     , Sort(..)
     , Terms
+    , createUrl
     , decodeAggregation
     , decodeNixOSChannels
     , decodeResolvedFlake
