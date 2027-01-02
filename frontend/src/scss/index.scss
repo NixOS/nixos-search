@@ -618,6 +618,29 @@ fieldset.channel-radios {
               }
             }
 
+            // versions the package had in the past, in the details
+            .package-past-versions {
+              margin-top: 1em;
+
+              & > summary {
+                cursor: pointer;
+                font-weight: bold;
+                margin-bottom: 0.5em;
+              }
+
+              .package-past-versions-list {
+                max-height: 20em;
+                overflow: auto;
+
+                th,
+                td {
+                  padding: 0.15em 1em 0.15em 0;
+                  text-align: left;
+                  white-space: nowrap;
+                }
+              }
+            }
+
             // short details of a pacakge
             & > .package-short-details {
               color: var(--search-result-short-details-color);

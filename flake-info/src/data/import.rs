@@ -205,6 +205,16 @@ pub struct Package {
     pub screenshots: Vec<Screenshot>,
 }
 
+/// A version that a package had in the past.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PastVersion {
+    pub version: String,
+    /// The last known nixpkgs revision that has this version.
+    pub rev: String,
+    /// The date of `rev`, as `YYYY-MM-DD`.
+    pub date: String,
+}
+
 /// One AppStream screenshot, mirrored out of the upstream project's own hosting
 /// by `flake-info/scripts/desktop-entries-index.py`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -301,6 +311,7 @@ pub enum NixpkgsEntry {
         nixos_modules: Vec<String>,
         dep_count: Option<u64>,
         repology_repos: Option<u64>,
+        past_versions: Vec<PastVersion>,
         /// Another attribute ships the same application, and is listed in the
         /// place of this one. See [mark_duplicate_apps].
         duplicate_app: bool,
@@ -897,6 +908,7 @@ mod tests {
                 nixos_modules: Vec::new(),
                 dep_count: None,
                 repology_repos: None,
+                past_versions: Vec::new(),
                 duplicate_app: false,
             })
             .collect();
@@ -919,6 +931,7 @@ mod tests {
                 nixos_modules: Vec::new(),
                 dep_count: None,
                 repology_repos: None,
+                past_versions: Vec::new(),
                 duplicate_app: false,
             }
         };

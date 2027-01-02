@@ -315,6 +315,9 @@ pub enum Derivation {
         package_dep_count: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         package_repology_repos: Option<u64>,
+        /// The versions the package had in the past, for rendering.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        package_past_versions: Vec<import::PastVersion>,
     },
     #[serde(rename = "app")]
     App {
@@ -473,6 +476,7 @@ impl TryFrom<(import::FlakeEntry, super::Flake)> for Derivation {
                     package_screenshots: Vec::new(),
                     package_dep_count: None,
                     package_repology_repos: None,
+                    package_past_versions: Vec::new(),
                 }
             }
             import::FlakeEntry::App {
@@ -503,6 +507,7 @@ impl TryFrom<import::NixpkgsEntry> for Derivation {
                 nixos_modules,
                 dep_count,
                 repology_repos,
+                past_versions,
                 duplicate_app,
             } => {
                 let package_attr_set: Vec<_> = attribute.split(".").collect();
@@ -649,6 +654,7 @@ impl TryFrom<import::NixpkgsEntry> for Derivation {
                     package_screenshots: package.screenshots,
                     package_dep_count: dep_count,
                     package_repology_repos: repology_repos,
+                    package_past_versions: past_versions,
                 }
             }
             import::NixpkgsEntry::Option(option) => option.try_into()?,

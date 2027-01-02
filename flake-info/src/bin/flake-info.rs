@@ -43,8 +43,8 @@ struct Args {
     #[structopt(
         long = "user-agent",
         env = "FI_USER_AGENT",
-        help = "Override the User-Agent sent to repology.org, the GitHub API and \
-                channels.nixos.org. Defaults to \
+        help = "Override the User-Agent sent to repology.org, the GitHub API, \
+                raw.githubusercontent.com and channels.nixos.org. Defaults to \
                 `nixos-search (https://github.com/NixOS/nixos-search)`"
     )]
     user_agent: Option<String>,

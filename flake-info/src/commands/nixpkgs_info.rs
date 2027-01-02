@@ -364,6 +364,10 @@ pub fn get_nixpkgs_info(
     } else {
         resolve_repology_counts(repology_counts_file, user_agent.as_deref())
     };
+    let mut past_versions = super::get_past_versions(user_agent.as_deref()).unwrap_or_else(|err| {
+        log::warn!("Skipping past package versions: {:#}", err);
+        HashMap::new()
+    });
     let mut desktop_index = resolve_desktop_entries(desktop_entries_file);
     let mut icon_theme = icon_theme_dir.clone().map(IconTheme::new);
     let mut icon_store = ImageStore::new(&ICON_EXTENSIONS);
@@ -437,6 +441,10 @@ pub fn get_nixpkgs_info(
                 .unwrap_or_default();
             let dep_count = dep_counts.get(&attribute).copied();
             let repology_repos = repology_counts.get(&attribute).copied();
+            // A stable channel can still have a version that is no longer in
+            // `nixos-unstable`.
+            let mut past_versions = past_versions.remove(&attribute).unwrap_or_default();
+            past_versions.retain(|past| past.version != package.version);
             NixpkgsEntry::Derivation {
                 attribute,
                 package,
@@ -444,6 +452,7 @@ pub fn get_nixpkgs_info(
                 nixos_modules,
                 dep_count,
                 repology_repos,
+                past_versions,
                 duplicate_app: false,
             }
         })

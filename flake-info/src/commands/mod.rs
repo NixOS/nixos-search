@@ -3,6 +3,7 @@ mod nix_check_version;
 mod nix_flake_attrs;
 mod nix_flake_info;
 mod nixpkgs_info;
+mod past_versions;
 mod repology;
 pub use dep_count::get_nixpkgs_dep_counts;
 pub use nix_check_version::{NixCheckError, check_nix_version};
@@ -12,6 +13,7 @@ pub use nixpkgs_info::{
     get_darwin_options, get_home_manager_options, get_nixpkgs_info, get_nixpkgs_options,
     get_nixpkgs_package_links,
 };
+pub use past_versions::get_past_versions;
 pub use repology::{get_repology_repo_counts, load_repology_repo_counts};
 
 use anyhow::{Context, Result, anyhow};

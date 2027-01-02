@@ -192,6 +192,7 @@ lazy_static! {
                 "package_app_categories": {"type": "keyword"},
                 "package_component_ids": {"type": "keyword"},
                 "package_screenshots": {"type": "object", "enabled": false},
+                "package_past_versions": {"type": "object", "enabled": false},
                 "package_dep_count": {
                     "type": "rank_feature"
                 },
