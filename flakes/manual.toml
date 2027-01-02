@@ -143,6 +143,11 @@ repo = "Amethyst-Mod-Manager"
 
 [[sources]]
 type = "github"
+owner = "degoog-org"
+repo = "degoog"
+
+[[sources]]
+type = "github"
 owner = "DeterminateSystems"
 repo = "bonk"
 
