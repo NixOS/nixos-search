@@ -10,6 +10,22 @@ Run it with `npm --prefix frontend run benchmark`. It prints a markdown report;
 the metric definitions are footnotes at the bottom of that report, and the query
 file format is documented at the top of `run.mjs`.
 
+## Comparing against a base
+
+The index changes with each nixpkgs update, so the figures move even when the
+query does not. Do not compare two reports to find the effect of a change. Use
+`--base` with the `frontend` directory of a second checkout:
+
+```
+git worktree add --detach /tmp/base origin/main
+npm --prefix frontend run benchmark -- --base /tmp/base/frontend
+```
+
+Both query builders are then scored on the same curated queries and the same
+index. `Overall` shows the base figure and the change, and `Changes from base`
+lists each query that scores differently. CI does this for each pull request,
+with the base branch as the base.
+
 ## The aggregate is weighted by category
 
 Curated queries are not a sample of anything. They were written down rather than
